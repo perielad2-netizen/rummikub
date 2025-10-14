@@ -121,6 +121,16 @@ function RoomSelectionScreen({ gameType, onBack, onJoinRoom }) {
     showJoinModal && React.createElement(JoinRoomModal, {
       onClose: () => setShowJoinModal(false),
       onSuccess: onJoinRoom
+    }),
+    
+    showRoomsModal && React.createElement(AvailableRoomsModal, {
+      rooms: publicRooms,
+      loading: loading,
+      onClose: () => setShowRoomsModal(false),
+      onJoinRoom: (roomKey) => {
+        joinPublicRoom(roomKey);
+        setShowRoomsModal(false);
+      }
     })
   );
   
@@ -131,6 +141,34 @@ function RoomSelectionScreen({ gameType, onBack, onJoinRoom }) {
         onJoinRoom(response.data);
       }
     } catch (error) {
+      // If user is already in a room, try to get current room info
+      if (error.message.includes('already in') || error.message.includes('כבר נמצא')) {
+        try {
+          // Try to get current room status
+          const statusResponse = await APIClient.game('/room/status');
+          if (statusResponse.success && statusResponse.data) {
+            // User is in a room, join it
+            onJoinRoom(statusResponse.data);
+            return;
+          }
+        } catch (statusError) {
+          console.log('Could not get room status:', statusError);
+        }
+        
+        // If we can't get room status, try to leave current room and join new one
+        try {
+          await APIClient.game('/room/leave', {}, 'POST');
+          // Try joining again after leaving
+          const retryResponse = await APIClient.game('/room/join', { roomKey }, 'POST');
+          if (retryResponse.success) {
+            onJoinRoom(retryResponse.data);
+            return;
+          }
+        } catch (leaveError) {
+          console.log('Could not leave room:', leaveError);
+        }
+      }
+      
       alert(error.message);
     }
   };
