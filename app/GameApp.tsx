@@ -1,0 +1,800 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+
+type Tile = { id: string; color: "red" | "blue" | "amber" | "ink"; value: number; joker: boolean };
+type Me = {
+  id: string;
+  displayName: string;
+  named: boolean;
+  avatarPreset: string;
+  avatarImage: string | null;
+  coins: number;
+  wins: number;
+  gamesPlayed: number;
+  soundOn: boolean;
+};
+type Seat = {
+  playerId: string;
+  seat: number;
+  name: string;
+  avatarPreset: string;
+  avatarImage: string | null;
+  bot: boolean;
+  tileCount: number;
+  melded: boolean;
+};
+type Room = {
+  id: string;
+  code: string;
+  name: string;
+  hostId: string;
+  maxPlayers: number;
+  coinCost: number;
+  status: string;
+  pot: number;
+  turnPlayerId: string | null;
+  turnEndsAt: number | null;
+  poolCount: number;
+  board: Tile[][];
+  hand: Tile[];
+  melded: boolean;
+  lastEvent: string;
+  result: { playerId: string; name: string; place: number; points: number; coins: number }[] | null;
+  seats: Seat[];
+  chat: { id: string; playerId: string; kind: string; body: string; at: number }[];
+};
+type LobbyRoom = {
+  id: string;
+  code: string;
+  name: string;
+  hostName: string;
+  maxPlayers: number;
+  coinCost: number;
+  seated: number;
+};
+type Snapshot = {
+  me: Me;
+  room: Room | null;
+  lobby: { rooms: LobbyRoom[]; invites: { id: string; room_id: string; code: string; name: string; from_name: string; coin_cost: number }[] };
+  social: {
+    friends: { id: string; displayName: string; avatarPreset: string; avatarImage: string | null; coins: number }[];
+    incoming: { id: string; playerId: string; displayName: string; avatarPreset: string; avatarImage: string | null }[];
+    outgoing: { id: string; playerId: string; displayName: string }[];
+  };
+  people?: { id: string; displayName: string; avatarPreset: string; avatarImage: string | null }[];
+  serverNow: number;
+  error?: string;
+};
+
+const PRESETS = ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"];
+const PHRASES = ["Good luck!", "Nice meld!", "Your turn", "Well played", "One moment", "Thanks!"];
+const EMOTES = ["😀", "😂", "😍", "😮", "😢", "😡", "👏", "🔥", "🎉", "😎", "🤔", "👍"];
+
+function portrait(preset: string, image: string | null) {
+  if (image) return image;
+  return `/art/avatar-${preset}.jpg`;
+}
+
+function Icon({ name }: { name: string }) {
+  const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  if (name === "play") return <svg viewBox="0 0 24 24" {...common}><path d="M8 6v12l10-6z" fill="currentColor" stroke="none" /></svg>;
+  if (name === "rooms") return <svg viewBox="0 0 24 24" {...common}><rect x="4" y="5" width="16" height="14" rx="3" /><path d="M8 9h8M8 13h5" /></svg>;
+  if (name === "friends") return <svg viewBox="0 0 24 24" {...common}><circle cx="9" cy="9" r="3" /><path d="M4 18c.6-2.4 2.4-4 5-4s4.4 1.6 5 4" /><circle cx="16.5" cy="9.5" r="2.2" /><path d="M15 18c.4-1.6 1.6-2.8 3.4-3.2" /></svg>;
+  if (name === "me") return <svg viewBox="0 0 24 24" {...common}><circle cx="12" cy="8" r="3.2" /><path d="M5.5 19c.8-3.2 3.2-5 6.5-5s5.7 1.8 6.5 5" /></svg>;
+  if (name === "sound") return <svg viewBox="0 0 24 24" {...common}><path d="M5 10v4h3l4 3V7L8 10H5z" /><path d="M16 9.5a4 4 0 0 1 0 5" /></svg>;
+  if (name === "mute") return <svg viewBox="0 0 24 24" {...common}><path d="M5 10v4h3l4 3V7L8 10H5z" /><path d="M16 10l4 4M20 10l-4 4" /></svg>;
+  return null;
+}
+
+let audioCtx: AudioContext | null = null;
+function tone(kind: string, enabled: boolean) {
+  if (!enabled || typeof window === "undefined") return;
+  audioCtx ??= new AudioContext();
+  const ctx = audioCtx;
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const notes: Record<string, number> = { tap: 420, place: 560, draw: 300, chat: 680, win: 740, error: 180, start: 520 };
+  osc.frequency.value = notes[kind] ?? 440;
+  osc.type = kind === "win" ? "triangle" : "sine";
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + (kind === "win" ? 0.45 : 0.16));
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.5);
+  if (kind === "win") {
+    const second = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    second.frequency.value = 980;
+    second.type = "triangle";
+    g2.gain.setValueAtTime(0.06, now + 0.12);
+    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+    second.connect(g2).connect(ctx.destination);
+    second.start(now + 0.12);
+    second.stop(now + 0.6);
+  }
+}
+
+export function GameApp() {
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [tab, setTab] = useState<"play" | "rooms" | "friends" | "me">("play");
+  const [toast, setToast] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [people, setPeople] = useState<Snapshot["people"]>([]);
+  const [codeDraft, setCodeDraft] = useState("");
+  const [roomName, setRoomName] = useState("");
+  const [maxPlayers, setMaxPlayers] = useState(4);
+  const [coinCost, setCoinCost] = useState(20);
+  const [customChat, setCustomChat] = useState("");
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatRef = useRef<HTMLDivElement | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [draftBoard, setDraftBoard] = useState<Tile[][] | null>(null);
+  const [draftHand, setDraftHand] = useState<Tile[] | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const lastVersion = useRef("");
+  const soundOn = snap?.me.soundOn ?? true;
+
+  async function call(body?: Record<string, unknown>) {
+    const res = await fetch("/api/game", {
+      method: body ? "POST" : "GET",
+      headers: body ? { "content-type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = (await res.json()) as Snapshot;
+    if (data.me) setSnap(data);
+    if (data.people) setPeople(data.people);
+    if (data.error) {
+      setToast(data.error);
+      tone("error", soundOn);
+    }
+    return data;
+  }
+
+  useEffect(() => {
+    call().catch(() => setToast("Could not reach the table."));
+    const poll = setInterval(() => {
+      call({ type: "sync" }).catch(() => undefined);
+    }, 900);
+    const clock = setInterval(() => setNow(Date.now()), 500);
+    return () => {
+      clearInterval(poll);
+      clearInterval(clock);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const room = snap?.room ?? null;
+  const myTurn = Boolean(room && snap && room.turnPlayerId === snap.me.id && room.status === "playing");
+
+  useEffect(() => {
+    if (!room || room.status !== "playing") {
+      setDraftBoard(null);
+      setDraftHand(null);
+      lastVersion.current = "";
+      return;
+    }
+    const key = `${room.id}:${room.turnPlayerId}:${room.hand.map((t) => t.id).join(",")}:${room.board.flat().map((t) => t.id).join(",")}`;
+    if (key !== lastVersion.current) {
+      lastVersion.current = key;
+      setDraftBoard(room.board.map((set) => [...set]));
+      setDraftHand([...room.hand]);
+      setSelected(null);
+      if (room.lastEvent === "deal") tone("start", soundOn);
+      if (room.lastEvent === "play") tone("place", soundOn);
+      if (room.lastEvent === "draw") tone("draw", soundOn);
+    }
+  }, [room, soundOn]);
+
+  const board = draftBoard ?? room?.board ?? [];
+  const hand = draftHand ?? room?.hand ?? [];
+
+  const bubbles = useMemo(() => {
+    const map = new Map<string, { body: string; kind: string; at: number }>();
+    for (const message of room?.chat ?? []) {
+      if (now - message.at < 5000) map.set(message.playerId, message);
+    }
+    return map;
+  }, [room?.chat, now]);
+
+  function pickTile(id: string) {
+    tone("tap", soundOn);
+    setSelected((cur) => (cur === id ? null : id));
+  }
+
+  function placeOnSet(index: number) {
+    if (!selected || !draftBoard || !draftHand) return;
+    const fromHand = draftHand.find((t) => t.id === selected);
+    const fromBoard = draftBoard.flat().find((t) => t.id === selected);
+    const tile = fromHand ?? fromBoard;
+    if (!tile) return;
+    const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id));
+    nextBoard[index] = [...nextBoard[index], tile];
+    setDraftBoard(nextBoard.filter((set) => set.length > 0));
+    setDraftHand(draftHand.filter((t) => t.id !== tile.id).concat(fromBoard && !fromHand ? [] : []));
+    if (fromHand) setDraftHand(draftHand.filter((t) => t.id !== tile.id));
+    setSelected(null);
+    tone("place", soundOn);
+  }
+
+  function placeNewSet() {
+    if (!selected || !draftBoard || !draftHand) return;
+    const tile = draftHand.find((t) => t.id === selected) ?? draftBoard.flat().find((t) => t.id === selected);
+    if (!tile) return;
+    const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0);
+    nextBoard.push([tile]);
+    setDraftBoard(nextBoard);
+    if (draftHand.some((t) => t.id === tile.id)) setDraftHand(draftHand.filter((t) => t.id !== tile.id));
+    setSelected(null);
+    tone("place", soundOn);
+  }
+
+  function returnSelected() {
+    if (!selected || !draftBoard || !draftHand || !room) return;
+    const tile = draftBoard.flat().find((t) => t.id === selected);
+    if (!tile) return;
+    if (!room.hand.some((t) => t.id === tile.id) && !draftHand.some((t) => t.id === tile.id)) {
+      setToast("Table tiles stay on the table. Move them into another set.");
+      return;
+    }
+    setDraftBoard(draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0));
+    if (!draftHand.some((t) => t.id === tile.id)) setDraftHand([...draftHand, tile]);
+    setSelected(null);
+  }
+
+  function resetTurn() {
+    if (!room) return;
+    setDraftBoard(room.board.map((set) => [...set]));
+    setDraftHand([...room.hand]);
+    setSelected(null);
+  }
+
+  function sortHand(mode: "color" | "number") {
+    if (!draftHand) return;
+    const order = { red: 0, blue: 1, amber: 2, ink: 3 };
+    const next = [...draftHand].sort((a, b) => {
+      if (a.joker) return 1;
+      if (b.joker) return -1;
+      if (mode === "color") return order[a.color] - order[b.color] || a.value - b.value;
+      return a.value - b.value || order[a.color] - order[b.color];
+    });
+    setDraftHand(next);
+  }
+
+  async function commit() {
+    if (!draftBoard || !draftHand) return;
+    const data = await call({
+      type: "play",
+      board: draftBoard.map((set) => set.map((t) => t.id)),
+      hand: draftHand.map((t) => t.id),
+    });
+    if (!data.error) tone("place", soundOn);
+  }
+
+  async function onPhoto(file: File | undefined) {
+    if (!file) return;
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 160;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const side = Math.min(bitmap.width, bitmap.height);
+    ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 160, 160);
+    await call({ type: "profile", avatarImage: canvas.toDataURL("image/jpeg", 0.82) });
+  }
+
+  if (!snap) {
+    return (
+      <div className="welcome">
+        <div className="panel">
+          <img className="mark" src="/art/icon.jpg" alt="" />
+          <h1>Tile Club</h1>
+          <p className="muted">Setting the table…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!snap.me.named) {
+    return (
+      <div className="welcome">
+        <div className="panel">
+          <img className="mark" src="/art/icon.jpg" alt="" />
+          <h1>Welcome to Tile Club</h1>
+          <p className="muted">Choose the name friends will see. You start with 100 coins.</p>
+          <label className="field">
+            <span>Display name</span>
+            <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={18} placeholder="Your name" />
+          </label>
+          <button
+            className="btn primary block"
+            onClick={() => call({ type: "profile", displayName: nameDraft }).then(() => tone("start", true))}
+          >
+            Enter the club
+          </button>
+        </div>
+        {toast && <div className="toast">{toast}</div>}
+      </div>
+    );
+  }
+
+  const inGame = room && (room.status === "playing" || room.status === "finished");
+  const waiting = room && room.status === "waiting";
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <img src="/art/icon.jpg" alt="" />
+          Tile Club
+        </div>
+        <div className="spacer" />
+        <div className="coinpill">
+          <img src="/art/coin.jpg" alt="" />
+          {snap.me.coins}
+        </div>
+        <button
+          className="iconbtn"
+          aria-label={snap.me.soundOn ? "Mute sounds" : "Unmute sounds"}
+          onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
+        >
+          <Icon name={snap.me.soundOn ? "sound" : "mute"} />
+        </button>
+      </header>
+
+      {waiting && room && (
+        <main className="screen">
+          <div className="hero-card">
+            <div className="muted">Waiting room · {room.code}</div>
+            <h1>{room.name}</h1>
+            <div className="chips">
+              <span className="chip">{room.seats.length}/{room.maxPlayers} players</span>
+              <span className="chip">{room.coinCost} coins to enter</span>
+            </div>
+          </div>
+          <div className="section-title"><h2>Seats</h2></div>
+          <div className="seats">
+            {Array.from({ length: room.maxPlayers }).map((_, i) => {
+              const seat = room.seats.find((s) => s.seat === i);
+              if (!seat) return <div className="seat empty" key={i}>Open seat</div>;
+              const bubble = bubbles.get(seat.playerId);
+              return (
+                <div className="seat" key={seat.playerId} style={{ position: "relative" }}>
+                  <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                  <div>
+                    <strong>{seat.name}</strong>
+                    <div className="muted">{seat.playerId === room.hostId ? "Host" : seat.bot ? "Table guest" : "Ready"}</div>
+                  </div>
+                  {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
+                </div>
+              );
+            })}
+          </div>
+          <div className="actions">
+            {room.hostId === snap.me.id && (
+              <>
+                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>Start game</button>
+                <button className="btn" onClick={() => call({ type: "addBot" })}>Seat a table guest</button>
+              </>
+            )}
+            <button className="btn" onClick={() => setChatOpen((v) => !v)}>Chat</button>
+            <button className="btn coral" onClick={() => call({ type: "leaveRoom" })}>Leave</button>
+          </div>
+          {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} /></div>}
+          {room.hostId === snap.me.id && snap.social.friends.length > 0 && (
+            <>
+              <div className="section-title"><h2>Invite friends</h2></div>
+              {snap.social.friends.map((friend) => (
+                <div className="person" key={friend.id}>
+                  <img className="avatar sm" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
+                  <div className="grow"><strong>{friend.displayName}</strong></div>
+                  <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>Invite</button>
+                </div>
+              ))}
+            </>
+          )}
+          <p className="hint">Share code {room.code}. The table starts on its own when every seat is filled. Coins are collected when the game begins.</p>
+        </main>
+      )}
+
+      {inGame && room && (
+        <main className="screen table-screen">
+          <div className="statusline">
+            <span>{room.name}</span>
+            <span>{room.status === "playing" ? (myTurn ? "Your turn" : `${room.seats.find((s) => s.playerId === room.turnPlayerId)?.name ?? "Player"} is playing`) : "Game over"}</span>
+            <span>Pool {room.poolCount}</span>
+            {room.turnEndsAt && room.status === "playing" && <span>{Math.max(0, Math.ceil((room.turnEndsAt - now) / 1000))}s</span>}
+          </div>
+          <div className="table-layout">
+            <div>
+              <div className="opponents">
+                {room.seats.filter((s) => s.playerId !== snap.me.id).map((seat) => {
+                  const bubble = bubbles.get(seat.playerId);
+                  return (
+                    <div className={`opp ${room.turnPlayerId === seat.playerId ? "turn" : ""}`} key={seat.playerId}>
+                      {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
+                      <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                      <b>{seat.name}</b>
+                      <div className="muted">{seat.tileCount} tiles</div>
+                    </div>
+                  );
+                })}
+                <div className={`opp ${myTurn ? "turn" : ""}`} style={{ position: "relative" }}>
+                  {bubbles.get(snap.me.id) && (
+                    <div className={`bubble ${bubbles.get(snap.me.id)?.kind === "emoji" ? "emoji" : ""}`}>{bubbles.get(snap.me.id)?.body}</div>
+                  )}
+                  <img className="avatar" src={portrait(snap.me.avatarPreset, snap.me.avatarImage)} alt="" />
+                  <b>You</b>
+                  <div className="muted">{hand.length} tiles</div>
+                </div>
+              </div>
+              <div className="felt" onClick={() => selected && placeNewSet()}>
+                {board.length === 0 && <div className="muted">Table is open. Select a tile, then tap here to start a set.</div>}
+                {board.map((set, index) => (
+                  <div
+                    className={`set ${selected ? "hot" : ""}`}
+                    key={set.map((t) => t.id).join("-") || index}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (selected) placeOnSet(index);
+                    }}
+                  >
+                    {set.map((tile) => (
+                      <TileView key={tile.id} tile={tile} selected={selected === tile.id} onClick={() => pickTile(tile.id)} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div className="rack-wrap">
+                <div className="rack">
+                  {hand.map((tile) => (
+                    <TileView key={tile.id} tile={tile} selected={selected === tile.id} onClick={() => pickTile(tile.id)} />
+                  ))}
+                </div>
+              </div>
+              <div className="actions">
+                <button className="btn small" onClick={() => sortHand("color")}>Sort colors</button>
+                <button className="btn small" onClick={() => sortHand("number")}>Sort numbers</button>
+                <button className="btn small" onClick={placeNewSet} disabled={!selected}>New set</button>
+                <button className="btn small" onClick={returnSelected} disabled={!selected}>Return</button>
+                <button className="btn small" onClick={resetTurn}>Undo</button>
+                <button className="btn small" onClick={() => call({ type: "draw" })} disabled={!myTurn}>Draw</button>
+                <button className="btn primary small" onClick={commit} disabled={!myTurn}>Play</button>
+                <button className="btn small" onClick={() => setChatOpen((v) => !v)}>Emotes</button>
+                <button className="btn small" onClick={() => setRulesOpen(true)}>Rules</button>
+                <button
+                  className="btn coral small"
+                  onClick={() => {
+                    if (room.status === "playing" && !window.confirm("Leave this game? Your entry stays in the pot.")) return;
+                    call({ type: "leaveRoom" });
+                  }}
+                >
+                  Leave
+                </button>
+              </div>
+              {!room.melded && <p className="hint">First meld must total at least 30, using only tiles from your rack.</p>}
+              {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} /></div>}
+            </div>
+            <aside className="card">
+              <strong>This table</strong>
+              <p className="muted">Pot {room.pot} coins. Table guests play free.</p>
+              {room.seats.map((seat) => (
+                <div className="person" key={seat.playerId}>
+                  <img className="avatar sm" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                  <div className="grow">
+                    <strong>{seat.name}</strong>
+                    <div className="muted">{seat.melded ? "Melded" : "Not melded yet"}</div>
+                  </div>
+                </div>
+              ))}
+            </aside>
+          </div>
+        </main>
+      )}
+
+      {!room && (
+        <main className="screen">
+          {tab === "play" && (
+            <>
+              <div className="hero">
+                <div className="hero-card">
+                  <h1>Pull up a chair</h1>
+                  <p>Open a table, sit with friends, and play the tiles. A default seat costs 20 coins.</p>
+                  <div className="row" style={{ marginTop: 14 }}>
+                    <button className="btn primary" onClick={() => call({ type: "quickPlay" })}>Quick play</button>
+                    <button className="btn" onClick={() => setCreateOpen(true)}>Create room</button>
+                  </div>
+                </div>
+                <div className="card">
+                  <strong>{snap.me.displayName}</strong>
+                  <p className="muted">{snap.me.wins} wins · {snap.me.gamesPlayed} games</p>
+                  <button className="btn small" onClick={() => setRulesOpen(true)}>How to play</button>
+                </div>
+              </div>
+              {snap.lobby.invites.length > 0 && (
+                <>
+                  <div className="section-title"><h2>Invites</h2></div>
+                  {snap.lobby.invites.map((invite) => (
+                    <div className="card room" key={invite.id}>
+                      <div>
+                        <strong>{invite.from_name} invited you</strong>
+                        <div className="muted">{invite.name} · {invite.coin_cost} coins</div>
+                      </div>
+                      <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: invite.room_id })}>Join</button>
+                    </div>
+                  ))}
+                </>
+              )}
+              <div className="section-title"><h2>Waiting rooms</h2><span className="muted">{snap.lobby.rooms.length} open</span></div>
+              {snap.lobby.rooms.length === 0 && <div className="card muted">No tables are waiting. Create one and friends can join.</div>}
+              <div className="lobby-grid">
+                {snap.lobby.rooms.map((item) => (
+                  <div className="card room" key={item.id}>
+                    <div>
+                      <strong>{item.name}</strong>
+                      <div className="muted">Hosted by {item.hostName} · {item.code}</div>
+                      <div className="chips">
+                        <span className="chip">{item.seated}/{item.maxPlayers}</span>
+                        <span className="chip">{item.coinCost} coins</span>
+                      </div>
+                    </div>
+                    <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })} disabled={item.seated >= item.maxPlayers}>Join</button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {tab === "rooms" && (
+            <>
+              <div className="section-title"><h2>Rooms</h2></div>
+              <div className="card">
+                <label className="field">
+                  <span>Join with a code</span>
+                  <input value={codeDraft} onChange={(e) => setCodeDraft(e.target.value.toUpperCase())} maxLength={6} placeholder="ABC123" />
+                </label>
+                <button className="btn primary" onClick={() => call({ type: "joinCode", code: codeDraft })}>Join table</button>
+              </div>
+              <div className="section-title"><h2>Waiting rooms</h2></div>
+              {snap.lobby.rooms.map((item) => (
+                <div className="card room" key={item.id}>
+                  <div>
+                    <strong>{item.name}</strong>
+                    <div className="muted">{item.seated}/{item.maxPlayers} · {item.coinCost} coins · {item.code}</div>
+                  </div>
+                  <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })}>Join</button>
+                </div>
+              ))}
+              <button className="btn block" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>Create room</button>
+            </>
+          )}
+
+          {tab === "friends" && (
+            <>
+              <div className="section-title"><h2>Friends</h2></div>
+              <div className="card">
+                <label className="field">
+                  <span>Find a player</span>
+                  <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name" />
+                </label>
+                <button className="btn" onClick={() => call({ type: "search", query })}>Search</button>
+                {(people ?? []).map((person) => (
+                  <div className="person" key={person.id}>
+                    <img className="avatar sm" src={portrait(person.avatarPreset, person.avatarImage)} alt="" />
+                    <div className="grow"><strong>{person.displayName}</strong></div>
+                    <button className="btn small" onClick={() => call({ type: "friendRequest", playerId: person.id })}>Add</button>
+                  </div>
+                ))}
+              </div>
+              {snap.social.incoming.length > 0 && <div className="section-title"><h2>Requests</h2></div>}
+              {snap.social.incoming.map((req) => (
+                <div className="person" key={req.id}>
+                  <img className="avatar sm" src={portrait(req.avatarPreset, req.avatarImage)} alt="" />
+                  <div className="grow"><strong>{req.displayName}</strong></div>
+                  <button className="btn small primary" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: true })}>Accept</button>
+                  <button className="btn small" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: false })}>Decline</button>
+                </div>
+              ))}
+              <div className="section-title"><h2>Your friends</h2></div>
+              {snap.social.friends.length === 0 && <div className="card muted">No friends yet. Search by name to send a request.</div>}
+              {snap.social.friends.map((friend) => (
+                <div className="person" key={friend.id}>
+                  <img className="avatar" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
+                  <div className="grow">
+                    <strong>{friend.displayName}</strong>
+                    <div className="muted">{friend.coins} coins</div>
+                  </div>
+                  <button className="btn small" onClick={() => call({ type: "friendRemove", playerId: friend.id })}>Remove</button>
+                </div>
+              ))}
+              {snap.social.outgoing.map((req) => (
+                <div className="muted" key={req.id}>Waiting for {req.displayName}</div>
+              ))}
+            </>
+          )}
+
+          {tab === "me" && (
+            <>
+              <div className="section-title"><h2>Profile</h2></div>
+              <div className="card" style={{ display: "grid", justifyItems: "center", gap: 10 }}>
+                <img className="avatar lg" src={portrait(snap.me.avatarPreset, snap.me.avatarImage)} alt="" />
+                <strong>{snap.me.displayName}</strong>
+                <div className="muted">{snap.me.coins} coins · {snap.me.wins} wins</div>
+                <label className="btn small">
+                  Add a photo
+                  <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onPhoto(e.target.files?.[0])} />
+                </label>
+              </div>
+              <label className="field">
+                <span>Display name</span>
+                <input defaultValue={snap.me.displayName} maxLength={18} onBlur={(e) => call({ type: "profile", displayName: e.target.value })} />
+              </label>
+              <div className="section-title"><h2>Portraits</h2></div>
+              <div className="portraits">
+                {PRESETS.map((preset) => (
+                  <button key={preset} aria-label={`Portrait ${preset}`} className={!snap.me.avatarImage && snap.me.avatarPreset === preset ? "on" : ""} onClick={() => call({ type: "profile", avatarPreset: preset })}>
+                    <img className="avatar" src={`/art/avatar-${preset}.jpg`} alt="" />
+                  </button>
+                ))}
+              </div>
+              <div className="section-title"><h2>Settings</h2></div>
+              <button className="btn" onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}>
+                Sounds {snap.me.soundOn ? "on" : "off"}
+              </button>
+              <p className="hint">Signed-in players keep this profile. On this preview, the table remembers this browser.</p>
+            </>
+          )}
+        </main>
+      )}
+
+      {!room && (
+        <nav className="nav">
+          {([
+            ["play", "Play"],
+            ["rooms", "Rooms"],
+            ["friends", "Friends"],
+            ["me", "Profile"],
+          ] as const).map(([id, label]) => (
+            <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+              <Icon name={id === "me" ? "me" : id} />
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+
+      {createOpen && (
+        <div className="sheet" onClick={() => setCreateOpen(false)}>
+          <div className="panel" onClick={(e) => e.stopPropagation()}>
+            <h2>Create room</h2>
+            <label className="field">
+              <span>Table name</span>
+              <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder="Friday tiles" maxLength={24} />
+            </label>
+            <label className="field">
+              <span>Players</span>
+              <select value={maxPlayers} onChange={(e) => setMaxPlayers(Number(e.target.value))}>
+                <option value={2}>2 players</option>
+                <option value={3}>3 players</option>
+                <option value={4}>4 players</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Coins to enter</span>
+              <input type="number" min={0} max={100} value={coinCost} onChange={(e) => setCoinCost(Number(e.target.value))} />
+            </label>
+            <button
+              className="btn primary block"
+              onClick={async () => {
+                const data = await call({ type: "createRoom", name: roomName, maxPlayers, coinCost });
+                if (!data.error) setCreateOpen(false);
+              }}
+            >
+              Open table
+            </button>
+          </div>
+        </div>
+      )}
+
+      {rulesOpen && (
+        <div className="sheet" onClick={() => setRulesOpen(false)}>
+          <div className="panel" onClick={(e) => e.stopPropagation()}>
+            <h2>Basic rules</h2>
+            <p>Each player starts with 14 tiles. A set is a run of three or more in one color, or a group of three or four of the same number in different colors.</p>
+            <p>Your first meld must total at least 30 and uses only your own tiles. After that you may rearrange the table, as long as every set stays valid and you play at least one tile.</p>
+            <p>If you cannot play, draw a tile. Empty your rack to win. If the pool is empty and everyone passes, the lowest rack wins.</p>
+            <p>The pot is every seat's entry. Four players: winner 75%, second 25%. Three players: winner 90%, second 10%. Two players: winner takes all.</p>
+            <button className="btn primary block" onClick={() => setRulesOpen(false)}>Close</button>
+          </div>
+        </div>
+      )}
+
+      {room?.status === "finished" && room.result && (
+        <div className="result">
+          <div className="panel">
+            <h2>Table results</h2>
+            {room.result.map((row) => (
+              <div className="place" key={row.playerId}>
+                <span>{row.place}. {row.name}</span>
+                <span>{row.coins} coins</span>
+              </div>
+            ))}
+            <button className="btn primary block" onClick={() => { tone("win", soundOn); call({ type: "leaveRoom" }); }}>Back to the club</button>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
+
+function TileView({ tile, selected, onClick }: { tile: Tile; selected: boolean; onClick: () => void }) {
+  return (
+    <button
+      className={`tile ${tile.joker ? "joker" : tile.color} ${selected ? "sel" : ""}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      aria-label={tile.joker ? "Joker" : `${tile.color} ${tile.value}`}
+    >
+      {tile.joker ? <img src="/art/joker.jpg" alt="" /> : tile.value}
+    </button>
+  );
+}
+
+function ChatPanel({
+  customChat,
+  setCustomChat,
+  onSend,
+}: {
+  customChat: string;
+  setCustomChat: (value: string) => void;
+  onSend: (kind: string, body: string) => void;
+}) {
+  return (
+    <div className="card" style={{ marginTop: 8 }}>
+      <div className="chatbar">
+        {EMOTES.map((emote) => (
+          <button className="emote" key={emote} onClick={() => onSend("emoji", emote)}>{emote}</button>
+        ))}
+      </div>
+      <div className="phrases">
+        {PHRASES.map((phrase) => (
+          <button key={phrase} onClick={() => onSend("text", phrase)}>{phrase}</button>
+        ))}
+      </div>
+      <div className="row" style={{ marginTop: 8 }}>
+        <input
+          value={customChat}
+          maxLength={80}
+          placeholder="Write a short line"
+          onChange={(e) => setCustomChat(e.target.value)}
+          style={{ flex: 1, borderRadius: 12, border: "1px solid var(--line)", background: "rgba(8,28,24,0.55)", color: "inherit", padding: "10px" }}
+        />
+        <button
+          className="btn small primary"
+          onClick={() => {
+            if (!customChat.trim()) return;
+            onSend("text", customChat);
+            setCustomChat("");
+          }}
+        >
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
