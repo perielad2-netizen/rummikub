@@ -119,6 +119,9 @@ function tone(kind: string, enabled: boolean) {
 
 export function GameApp() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [gate, setGate] = useState(true);
+  const [isPortrait, setIsPortrait] = useState(false);
+  const [phoneLike, setPhoneLike] = useState(false);
   const [tab, setTab] = useState<"play" | "rooms" | "friends" | "me">("play");
   const [toast, setToast] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
@@ -162,6 +165,58 @@ export function GameApp() {
       tone("error", soundOn);
     }
     return data;
+  }
+
+  useEffect(() => {
+    const standalone =
+      window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (standalone) setGate(false);
+
+    const measure = () => {
+      const touch = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
+      setPhoneLike(touch);
+      setIsPortrait(window.innerHeight > window.innerWidth);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+
+    const lock = () => {
+      const orientation = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+      orientation.lock?.("landscape").catch(() => undefined);
+    };
+    if (standalone) lock();
+    const relock = () => {
+      if (document.visibilityState === "visible") lock();
+    };
+    document.addEventListener("visibilitychange", relock);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+      document.removeEventListener("visibilitychange", relock);
+    };
+  }, []);
+
+  async function enterApp() {
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (!document.fullscreenElement) {
+        if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: "hide" });
+        else root.webkitRequestFullscreen?.();
+      }
+    } catch {
+      // Fullscreen can be refused; the app still fills the window.
+    }
+    try {
+      const orientation = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+      await orientation.lock?.("landscape");
+    } catch {
+      // Some browsers only allow the lock after install or fullscreen.
+    }
+    setGate(false);
   }
 
   useEffect(() => {
@@ -451,6 +506,26 @@ export function GameApp() {
     await call({ type: "profile", avatarImage: canvas.toDataURL("image/jpeg", 0.82) });
   }
 
+  if (gate) {
+    return (
+      <div className="gate">
+        <img className="mark" src="/art/icon.jpg" alt="" />
+        <h1>Tile Club</h1>
+        <p>Play fullscreen in landscape, like the table is in your hands.</p>
+        <button className="btn primary" onClick={() => enterApp()}>Play fullscreen</button>
+      </div>
+    );
+  }
+
+  const rotate = phoneLike && isPortrait ? (
+    <div className="rotate">
+      <img className="mark" src="/art/icon.jpg" alt="" />
+      <h2>Turn your device sideways</h2>
+      <p>Tile Club plays in landscape.</p>
+      <button className="btn primary" onClick={() => enterApp()}>Lock landscape</button>
+    </div>
+  ) : null;
+
   if (!snap) {
     return (
       <div className="welcome">
@@ -459,6 +534,7 @@ export function GameApp() {
           <h1>Tile Club</h1>
           <p className="muted">Setting the table…</p>
         </div>
+        {rotate}
       </div>
     );
   }
@@ -482,6 +558,7 @@ export function GameApp() {
           </button>
         </div>
         {toast && <div className="toast">{toast}</div>}
+        {rotate}
       </div>
     );
   }
@@ -507,6 +584,11 @@ export function GameApp() {
           onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
         >
           <Icon name={snap.me.soundOn ? "sound" : "mute"} />
+        </button>
+        <button className="iconbtn" aria-label="Fullscreen" onClick={() => enterApp()}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
+          </svg>
         </button>
       </header>
 
@@ -929,6 +1011,7 @@ export function GameApp() {
       )}
 
       {toast && <div className="toast">{toast}</div>}
+      {rotate}
     </div>
   );
 }

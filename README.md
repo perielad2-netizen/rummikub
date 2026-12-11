@@ -22,3 +22,5 @@ Open http://127.0.0.1:3000.
 - Table guests can fill empty seats. They do not pay coins.
 
 The first meld must total at least 30. Runs share a color and groups share a number.
+
+Tile Club opens fullscreen and plays in landscape. On a phone or tablet held upright, turn the device sideways to continue. Add the page to the home screen to launch it as a fullscreen landscape app.

@@ -13,7 +13,14 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; }
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #071c18;
+}
 body {
   font-family: "Avenir Next", "Segoe UI", sans-serif;
   background:
@@ -21,6 +28,17 @@ body {
     linear-gradient(180deg, #0b332b, #071c18 70%);
   color: var(--cream);
   min-height: 100dvh;
+  position: fixed;
+  inset: 0;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+input, textarea {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 button, input { font: inherit; }
@@ -28,11 +46,13 @@ button { cursor: pointer; }
 img { max-width: 100%; display: block; }
 
 .app {
-  min-height: 100dvh;
+  height: 100dvh;
+  width: 100%;
   display: flex;
   flex-direction: column;
-  max-width: 1180px;
-  margin: 0 auto;
+  margin: 0;
+  overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 .topbar {
@@ -88,7 +108,7 @@ img { max-width: 100%; display: block; }
 }
 .iconbtn svg { width: 20px; height: 20px; }
 
-.screen { padding: 8px 14px 96px; flex: 1; }
+.screen { padding: 8px 14px 96px; flex: 1; overflow: auto; overscroll-behavior: contain; }
 .hero {
   display: grid;
   gap: 12px;
@@ -241,10 +261,35 @@ img { max-width: 100%; display: block; }
 
 .welcome {
   min-height: 100dvh;
+  height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px;
+  overflow: auto;
 }
+
+.gate, .rotate {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 24px;
+  background:
+    radial-gradient(800px 400px at 50% 0%, rgba(224, 177, 90, 0.18), transparent 60%),
+    linear-gradient(180deg, #0b332b, #071c18);
+}
+.gate h1, .rotate h2 { margin: 0; }
+.gate p, .rotate p { margin: 0; color: rgba(246, 239, 226, 0.78); }
+.gate .mark, .rotate .mark, .welcome img.mark {
+  width: 88px;
+  height: 88px;
+  border-radius: 24px;
+}
+.rotate { z-index: 32; background: #071c18; }
 .welcome .panel {
   width: min(420px, 100%);
   background: rgba(255, 250, 241, 0.08);
@@ -490,6 +535,58 @@ img { max-width: 100%; display: block; }
   .tile { width: 40px; height: 54px; font-size: 20px; }
   .felt { min-height: 320px; }
   .lobby-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+}
+
+@media (orientation: landscape) {
+  .screen { padding-bottom: 18px; }
+  .nav {
+    left: auto;
+    right: max(8px, env(safe-area-inset-right));
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+    width: 78px;
+    grid-template-columns: 1fr;
+  }
+  .screen:not(.table-screen) { padding-right: 98px; }
+  .hero { grid-template-columns: 1.4fr 0.8fr; }
+  .lobby-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .table-layout { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 10px; align-items: stretch; }
+  .table-screen { padding-bottom: 8px; }
+  .felt { min-height: 0; }
+  .rack { flex-wrap: nowrap; overflow-x: auto; }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .topbar { padding: 4px 10px; }
+  .brand img { width: 28px; height: 28px; border-radius: 9px; }
+  .iconbtn { width: 34px; height: 34px; border-radius: 11px; }
+  .table-screen { padding-top: 2px; padding-bottom: 4px; }
+  .statusline { margin: 2px 0 4px; font-size: 12px; }
+  .table-layout { grid-template-columns: minmax(0, 1fr); }
+  .table-layout aside { display: none; }
+  .opponents { padding: 2px 2px 8px; }
+  .opp { min-width: 68px; padding: 3px 6px; }
+  .opp .avatar { width: 26px; height: 26px; margin-bottom: 0; }
+  .opp .muted { font-size: 11px; }
+  .felt { min-height: 78px; max-height: 28dvh; overflow: auto; border-width: 5px; padding: 6px; }
+  .tile { width: 28px; height: 38px; font-size: 15px; }
+  .set { min-height: 44px; }
+  .rack { min-height: 42px; }
+  .rack-wrap { margin-top: 4px; padding: 5px; }
+  .actions { margin-top: 4px; flex-wrap: nowrap; overflow-x: auto; }
+  .actions .btn { padding: 6px 8px; white-space: nowrap; font-size: 13px; }
+  .hint { margin-top: 2px; font-size: 11px; }
+  .hero-card { padding: 12px; }
+  .hero-card h1 { font-size: 22px; }
+  .welcome { padding: 12px; }
+  .welcome .panel { padding: 14px 16px; }
+  .welcome img.mark { width: 56px; height: 56px; margin-bottom: 6px; }
+  .sheet { align-items: center; padding: 8px; }
+  .sheet .panel { width: min(440px, 92vw); border-radius: 18px; padding: 10px 14px 12px; max-height: 94dvh; }
+  .sheet h2 { margin: 0 0 4px; font-size: 20px; }
+  .sheet .field { margin: 6px 0; gap: 3px; }
+  .sheet .field input, .sheet .field select { padding: 8px 10px; }
 }
 
 @media (min-width: 1024px) {
