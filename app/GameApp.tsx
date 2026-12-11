@@ -136,6 +136,14 @@ export function GameApp() {
   const [selected, setSelected] = useState<string | null>(null);
   const [draftBoard, setDraftBoard] = useState<Tile[][] | null>(null);
   const [draftHand, setDraftHand] = useState<Tile[] | null>(null);
+  const [drag, setDrag] = useState<{ id: string; tile: Tile; x: number; y: number } | null>(null);
+  const [dropHint, setDropHint] = useState<string | null>(null);
+  const boardRef = useRef<Tile[][] | null>(null);
+  const handRef = useRef<Tile[] | null>(null);
+  const turnHandRef = useRef<string[]>([]);
+  const ignoreClick = useRef(false);
+  boardRef.current = draftBoard;
+  handRef.current = draftHand;
   const [now, setNow] = useState(Date.now());
   const lastVersion = useRef("");
   const soundOn = snap?.me.soundOn ?? true;
@@ -198,6 +206,7 @@ export function GameApp() {
 
   const board = draftBoard ?? room?.board ?? [];
   const hand = draftHand ?? room?.hand ?? [];
+  turnHandRef.current = room?.hand.map((tile) => tile.id) ?? [];
 
   const bubbles = useMemo(() => {
     const map = new Map<string, { body: string; kind: string; at: number }>();
@@ -210,6 +219,154 @@ export function GameApp() {
   function pickTile(id: string) {
     tone("tap", soundOn);
     setSelected((cur) => (cur === id ? null : id));
+  }
+
+  function targetAt(x: number, y: number) {
+    const stack = document.elementsFromPoint(x, y);
+    for (const node of stack) {
+      if (!(node instanceof Element)) continue;
+      const hit = node.closest("[data-drop]") as HTMLElement | null;
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function hintFor(hit: HTMLElement | null) {
+    if (!hit) return null;
+    const kind = hit.dataset.drop;
+    if (kind === "board-tile") return `set-${hit.closest("[data-drop='set']")?.getAttribute("data-index") ?? ""}`;
+    if (kind === "set") return `set-${hit.dataset.index ?? ""}`;
+    if (kind === "felt") return "felt";
+    if (kind === "rack" || kind === "rack-tile") return "rack";
+    return null;
+  }
+
+  function insertBeside(list: Tile[], tile: Tile, anchorId: string | null, before: boolean) {
+    const next = list.filter((item) => item.id !== tile.id);
+    if (!anchorId) {
+      next.push(tile);
+      return next;
+    }
+    const index = next.findIndex((item) => item.id === anchorId);
+    if (index < 0) {
+      next.push(tile);
+      return next;
+    }
+    next.splice(before ? index : index + 1, 0, tile);
+    return next;
+  }
+
+  function dropTile(tileId: string, x: number, y: number) {
+    const boardNow = boardRef.current;
+    const handNow = handRef.current;
+    if (!boardNow || !handNow) return;
+    const tile = handNow.find((item) => item.id === tileId) ?? boardNow.flat().find((item) => item.id === tileId);
+    if (!tile) return;
+    const hit = targetAt(x, y);
+    if (!hit) return;
+
+    const kind = hit.dataset.drop;
+    const fromHand = handNow.some((item) => item.id === tileId);
+    const startedInHand = turnHandRef.current.includes(tileId) || fromHand;
+
+    if (kind === "rack" || kind === "rack-tile") {
+      if (!startedInHand) {
+        setToast("Table tiles stay on the table. Move them into another set.");
+        tone("error", soundOn);
+        return;
+      }
+      const anchorId = kind === "rack-tile" ? hit.dataset.id ?? null : null;
+      const before = anchorId ? x < hit.getBoundingClientRect().left + hit.getBoundingClientRect().width / 2 : false;
+      const nextHand = insertBeside(handNow, tile, anchorId === tileId ? null : anchorId, before);
+      const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
+      setDraftHand(nextHand);
+      setDraftBoard(nextBoard);
+      tone("place", soundOn);
+      return;
+    }
+
+    const setNode = kind === "set" ? hit : kind === "board-tile" ? (hit.closest("[data-drop='set']") as HTMLElement | null) : null;
+    if (setNode) {
+      const setIndex = Number(setNode.dataset.index);
+      const target = boardNow[setIndex];
+      if (!target) return;
+      const anchor = kind === "board-tile" ? hit : null;
+      const anchorId = anchor?.dataset.id ?? null;
+      const before = anchor ? x < anchor.getBoundingClientRect().left + anchor.getBoundingClientRect().width / 2 : false;
+      const remainingIds = target.filter((item) => item.id !== tileId).map((item) => item.id);
+      const stripped = boardNow.map((set) => set.filter((item) => item.id !== tileId));
+      let placed = false;
+      const nextBoard = stripped.map((set, index) => {
+        const same = index === setIndex || (remainingIds.length > 0 && remainingIds.every((id) => set.some((item) => item.id === id)) && set.length === remainingIds.length);
+        if (!same || placed) return set;
+        placed = true;
+        if (anchorId && anchorId !== tileId) return insertBeside(set, tile, anchorId, before);
+        return [...set, tile];
+      });
+      if (!placed) nextBoard.push([tile]);
+      setDraftBoard(nextBoard.filter((set) => set.length > 0));
+      setDraftHand(handNow.filter((item) => item.id !== tileId));
+      tone("place", soundOn);
+      return;
+    }
+
+    if (kind === "felt") {
+      const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
+      nextBoard.push([tile]);
+      setDraftBoard(nextBoard);
+      setDraftHand(handNow.filter((item) => item.id !== tileId));
+      tone("place", soundOn);
+    }
+  }
+
+  function onTilePointerDown(event: React.PointerEvent<HTMLButtonElement>, tile: Tile) {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+    let active = false;
+
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 8) {
+        active = true;
+        setSelected(tile.id);
+      }
+      if (!active) return;
+      setDrag({ id: tile.id, tile, x: ev.clientX, y: ev.clientY });
+      setDropHint(hintFor(targetAt(ev.clientX, ev.clientY)));
+    };
+    const finish = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      if (active) {
+        ignoreClick.current = true;
+        dropTile(tile.id, ev.clientX, ev.clientY);
+        setDrag(null);
+        setDropHint(null);
+        setSelected(null);
+        window.setTimeout(() => {
+          ignoreClick.current = false;
+        }, 40);
+      } else {
+        pickTile(tile.id);
+      }
+    };
+    const cancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      setDrag(null);
+      setDropHint(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
   }
 
   function placeOnSet(index: number) {
@@ -439,27 +596,52 @@ export function GameApp() {
                   <div className="muted">{hand.length} tiles</div>
                 </div>
               </div>
-              <div className="felt" onClick={() => selected && placeNewSet()}>
-                {board.length === 0 && <div className="muted">Table is open. Select a tile, then tap here to start a set.</div>}
+              <div
+                className={`felt ${dropHint === "felt" ? "over" : ""}`}
+                data-drop="felt"
+                onClick={() => {
+                  if (ignoreClick.current) return;
+                  if (selected) placeNewSet();
+                }}
+              >
+                {board.length === 0 && <div className="muted" data-drop="felt">Drag a tile here to start a set, or tap a tile and then tap the table.</div>}
                 {board.map((set, index) => (
                   <div
-                    className={`set ${selected ? "hot" : ""}`}
+                    className={`set ${selected ? "hot" : ""} ${dropHint === `set-${index}` ? "over" : ""}`}
+                    data-drop="set"
+                    data-index={index}
                     key={set.map((t) => t.id).join("-") || index}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (ignoreClick.current) return;
                       if (selected) placeOnSet(index);
                     }}
                   >
                     {set.map((tile) => (
-                      <TileView key={tile.id} tile={tile} selected={selected === tile.id} onClick={() => pickTile(tile.id)} />
+                      <TileView
+                        key={tile.id}
+                        tile={tile}
+                        selected={selected === tile.id}
+                        dragging={drag?.id === tile.id}
+                        dropKind="board"
+                        setIndex={index}
+                        onPointerDown={onTilePointerDown}
+                      />
                     ))}
                   </div>
                 ))}
               </div>
-              <div className="rack-wrap">
-                <div className="rack">
+              <div className="rack-wrap" data-drop="rack">
+                <div className={`rack ${dropHint === "rack" ? "over" : ""}`} data-drop="rack">
                   {hand.map((tile) => (
-                    <TileView key={tile.id} tile={tile} selected={selected === tile.id} onClick={() => pickTile(tile.id)} />
+                    <TileView
+                      key={tile.id}
+                      tile={tile}
+                      selected={selected === tile.id}
+                      dragging={drag?.id === tile.id}
+                      dropKind="rack"
+                      onPointerDown={onTilePointerDown}
+                    />
                   ))}
                 </div>
               </div>
@@ -484,6 +666,7 @@ export function GameApp() {
                 </button>
               </div>
               {!room.melded && <p className="hint">First meld must total at least 30, using only tiles from your rack.</p>}
+              <p className="hint">Drag tiles onto a set or the table. Drop a tile from your rack back onto the rack to return it.</p>
               {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} /></div>}
             </div>
             <aside className="card">
@@ -735,19 +918,44 @@ export function GameApp() {
         </div>
       )}
 
+      {drag && (
+        <div
+          className={`tile tile-ghost ${drag.tile.joker ? "joker" : drag.tile.color}`}
+          style={{ left: drag.x, top: drag.y }}
+          aria-hidden="true"
+        >
+          {drag.tile.joker ? <img src="/art/joker.jpg" alt="" /> : drag.tile.value}
+        </div>
+      )}
+
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }
 
-function TileView({ tile, selected, onClick }: { tile: Tile; selected: boolean; onClick: () => void }) {
+function TileView({
+  tile,
+  selected,
+  dragging,
+  dropKind,
+  setIndex,
+  onPointerDown,
+}: {
+  tile: Tile;
+  selected: boolean;
+  dragging: boolean;
+  dropKind: "rack" | "board";
+  setIndex?: number;
+  onPointerDown: (event: React.PointerEvent<HTMLButtonElement>, tile: Tile) => void;
+}) {
   return (
     <button
-      className={`tile ${tile.joker ? "joker" : tile.color} ${selected ? "sel" : ""}`}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
+      type="button"
+      data-drop={dropKind === "rack" ? "rack-tile" : "board-tile"}
+      data-id={tile.id}
+      data-index={setIndex}
+      className={`tile ${tile.joker ? "joker" : tile.color} ${selected ? "sel" : ""} ${dragging ? "dragging" : ""}`}
+      onPointerDown={(event) => onPointerDown(event, tile)}
       aria-label={tile.joker ? "Joker" : `${tile.color} ${tile.value}`}
     >
       {tile.joker ? <img src="/art/joker.jpg" alt="" /> : tile.value}
