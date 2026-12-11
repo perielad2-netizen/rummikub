@@ -268,6 +268,42 @@ img { max-width: 100%; display: block; }
   overflow: auto;
 }
 
+html.keyboard-open body {
+  top: var(--vvtop, 0px);
+  height: var(--vvh, 100dvh);
+  bottom: auto;
+}
+html.keyboard-open .app,
+html.keyboard-open .welcome {
+  height: var(--vvh, 100dvh);
+  min-height: 0;
+}
+html.keyboard-open .welcome {
+  place-items: start center;
+  align-content: start;
+  padding: 8px 12px 16px;
+  overflow: auto;
+}
+html.keyboard-open .welcome img.mark,
+html.keyboard-open .welcome h1,
+html.keyboard-open .welcome p {
+  display: none;
+}
+html.keyboard-open .welcome .panel {
+  padding: 12px;
+}
+html.keyboard-open .screen {
+  scroll-padding-bottom: 24px;
+}
+html.keyboard-open .sheet {
+  align-items: start;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+html.keyboard-open .sheet .panel {
+  max-height: calc(var(--vvh, 100dvh) - 16px);
+}
+
 .gate, .rotate {
   position: fixed;
   inset: 0;

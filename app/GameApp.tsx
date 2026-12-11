@@ -220,6 +220,52 @@ export function GameApp() {
   }
 
   useEffect(() => {
+    const viewport = window.visualViewport;
+    const reveal = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !active.matches("input, textarea, select")) return;
+      active.scrollIntoView({ block: "center", inline: "nearest" });
+      const panel = active.closest(".panel, .screen, .sheet .panel");
+      if (panel instanceof HTMLElement) {
+        const box = active.getBoundingClientRect();
+        const visibleBottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 12;
+        if (box.bottom > visibleBottom || box.top < (viewport?.offsetTop ?? 0) + 8) {
+          active.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+      }
+    };
+    const apply = () => {
+      const height = viewport?.height ?? window.innerHeight;
+      const top = viewport?.offsetTop ?? 0;
+      const covered = Math.max(0, window.innerHeight - height - top);
+      document.documentElement.style.setProperty("--vvh", `${Math.round(height)}px`);
+      document.documentElement.style.setProperty("--vvtop", `${Math.round(top)}px`);
+      document.documentElement.style.setProperty("--keyboard", `${Math.round(covered)}px`);
+      const focused = document.activeElement instanceof HTMLElement && document.activeElement.matches("input, textarea, select");
+      document.documentElement.classList.toggle("keyboard-open", covered > 60 || height < window.innerHeight - 60 || (focused && height < 280));
+      window.setTimeout(reveal, 50);
+    };
+    const onFocus = () => {
+      apply();
+      window.setTimeout(reveal, 280);
+      window.setTimeout(reveal, 600);
+    };
+    apply();
+    viewport?.addEventListener("resize", apply);
+    viewport?.addEventListener("scroll", apply);
+    window.addEventListener("resize", apply);
+    window.addEventListener("focusin", onFocus);
+    window.addEventListener("focusout", apply);
+    return () => {
+      viewport?.removeEventListener("resize", apply);
+      viewport?.removeEventListener("scroll", apply);
+      window.removeEventListener("resize", apply);
+      window.removeEventListener("focusin", onFocus);
+      window.removeEventListener("focusout", apply);
+    };
+  }, []);
+
+  useEffect(() => {
     call().catch(() => setToast("Could not reach the table."));
     const poll = setInterval(() => {
       call({ type: "sync" }).catch(() => undefined);
@@ -643,7 +689,7 @@ export function GameApp() {
               ))}
             </>
           )}
-          <p className="hint">Share code {room.code}. The table starts on its own when every seat is filled. Coins are collected when the game begins.</p>
+          <p className="hint">Share code {room.code}. The table starts on its own when every seat is filled. If seats stay open, table guests sit down after a short wait. Coins are collected when the game begins.</p>
         </main>
       )}
 

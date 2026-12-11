@@ -32,6 +32,8 @@ export type RoomRow = {
   state: string | null;
   version: number;
   pot: number;
+  next_bot_at: number | string | null;
+  created_at: string | Date;
 };
 
 const BOT_NAMES = ["Mira", "Sol", "Nia", "Theo", "Lumen", "Pax"];
@@ -226,6 +228,57 @@ async function runBotsAndTimeouts(room: RoomRow) {
   }
 }
 
+function laterBotDelay() {
+  return 10_000 + Math.floor(Math.random() * 10_001);
+}
+
+async function seatRandomBot(room: RoomRow, seats: SeatRow[]) {
+  const taken = new Set(seats.map((s) => s.seat));
+  let seat = 0;
+  while (taken.has(seat)) seat++;
+  const used = new Set(seats.map((s) => s.display_name));
+  const names = BOT_NAMES.filter((name) => !used.has(name));
+  const name = (names.length ? names : BOT_NAMES)[Math.floor(Math.random() * (names.length ? names.length : BOT_NAMES.length))];
+  const avatar = BOT_AVATARS[Math.floor(Math.random() * BOT_AVATARS.length)];
+  await sql(
+    `insert into room_seats (room_id, player_id, seat, is_bot, display_name, avatar_preset)
+     values ($1, $2, $3, true, $4, $5)`,
+    [room.id, `bot:${randomUUID()}`, seat, name, avatar],
+  );
+}
+
+async function fillWaitingBots(room: RoomRow) {
+  if (room.status !== "waiting") return;
+  const seats = await seatsOf(room.id);
+  if (seats.length >= room.max_players) return;
+  const now = Date.now();
+  let nextAt = room.next_bot_at == null ? 0 : Number(room.next_bot_at);
+  if (!nextAt) {
+    const created = new Date(room.created_at).getTime();
+    nextAt = (Number.isFinite(created) ? created : now) + 15_000;
+    await sql("update rooms set next_bot_at = $2 where id = $1", [room.id, nextAt]);
+    room.next_bot_at = nextAt;
+  }
+  if (now < nextAt) return;
+  await seatRandomBot(room, seats);
+  const next = await seatsOf(room.id);
+  if (next.length >= room.max_players) {
+    try {
+      await startGame(room, next);
+    } catch {
+      await sql("update rooms set next_bot_at = $2, updated_at = now(), version = version + 1 where id = $1", [
+        room.id,
+        now + laterBotDelay(),
+      ]);
+    }
+    return;
+  }
+  await sql("update rooms set next_bot_at = $2, updated_at = now(), version = version + 1 where id = $1", [
+    room.id,
+    now + laterBotDelay(),
+  ]);
+}
+
 async function startGame(room: RoomRow, seats: SeatRow[]) {
   if (seats.length < 2) throw new Error("Need at least two players to start.");
   let pot = 0;
@@ -310,8 +363,10 @@ export async function viewFor(player: PlayerRow) {
   const room = await currentRoomFor(player.id);
   const lobby = await listLobby(player.id);
   if (!room) return { room: null, lobby, serverNow: Date.now() };
-  await runBotsAndTimeouts(room);
-  const fresh = (await roomById(room.id)) ?? room;
+  await fillWaitingBots(room);
+  const afterFill = (await roomById(room.id)) ?? room;
+  await runBotsAndTimeouts(afterFill);
+  const fresh = (await roomById(room.id)) ?? afterFill;
   const seats = await seatsOf(fresh.id);
   const state = parseState(fresh.state);
   const chat = await sql<{
@@ -475,15 +530,7 @@ export async function addBot(player: PlayerRow) {
   if (room.host_id !== player.id) throw new Error("Only the host can seat a table guest.");
   const seats = await seatsOf(room.id);
   if (seats.length >= room.max_players) throw new Error("The table is full.");
-  const taken = new Set(seats.map((s) => s.seat));
-  let seat = 0;
-  while (taken.has(seat)) seat++;
-  const n = seats.filter((s) => s.is_bot).length;
-  await sql(
-    `insert into room_seats (room_id, player_id, seat, is_bot, display_name, avatar_preset)
-     values ($1, $2, $3, true, $4, $5)`,
-    [room.id, `bot:${randomUUID()}`, seat, BOT_NAMES[n % BOT_NAMES.length], BOT_AVATARS[n % BOT_AVATARS.length]],
-  );
+  await seatRandomBot(room, seats);
   const next = await seatsOf(room.id);
   if (next.length >= room.max_players) await startGame(room, next);
 }
