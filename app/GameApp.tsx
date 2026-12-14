@@ -11,6 +11,7 @@ import {
   translateError,
   type Lang,
 } from "../lib/i18n";
+import { arrangeBoard, arrangeSet } from "../lib/rules";
 
 type Tile = { id: string; color: "red" | "blue" | "amber" | "ink"; value: number; joker: boolean };
 type Me = {
@@ -180,6 +181,8 @@ export function GameApp() {
   langRef.current = lang;
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [gate, setGate] = useState(true);
+  const [wantFullscreen, setWantFullscreen] = useState(false);
+  const [fsPrompt, setFsPrompt] = useState(false);
   const [isPortrait, setIsPortrait] = useState(false);
   const [phoneLike, setPhoneLike] = useState(false);
   const [tab, setTab] = useState<"play" | "rooms" | "friends" | "me">("play");
@@ -254,7 +257,13 @@ export function GameApp() {
     const standalone =
       window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches ||
       (navigator as Navigator & { standalone?: boolean }).standalone === true;
-    if (standalone) setGate(false);
+    if (standalone) {
+      setGate(false);
+      setWantFullscreen(true);
+    } else if (sessionStorage.getItem("tileclub_fs") === "1") {
+      setGate(false);
+      setWantFullscreen(true);
+    }
 
     const measure = () => {
       const touch = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
@@ -270,14 +279,29 @@ export function GameApp() {
       orientation.lock?.("landscape").catch(() => undefined);
     };
     if (standalone) lock();
-    const relock = () => {
-      if (document.visibilityState === "visible") lock();
+
+    const syncFullscreen = () => {
+      const active = Boolean(document.fullscreenElement);
+      if (sessionStorage.getItem("tileclub_fs") === "1" && !active && document.visibilityState === "visible") {
+        setFsPrompt(true);
+      }
+      if (active) setFsPrompt(false);
+      lock();
     };
-    document.addEventListener("visibilitychange", relock);
+    const onVis = () => {
+      if (document.visibilityState === "visible") syncFullscreen();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    window.addEventListener("pageshow", syncFullscreen);
+    window.addEventListener("focus", syncFullscreen);
     return () => {
       window.removeEventListener("resize", measure);
       window.removeEventListener("orientationchange", measure);
-      document.removeEventListener("visibilitychange", relock);
+      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      window.removeEventListener("pageshow", syncFullscreen);
+      window.removeEventListener("focus", syncFullscreen);
     };
   }, []);
 
@@ -299,6 +323,13 @@ export function GameApp() {
     } catch {
       // Some browsers only allow the lock after install or fullscreen.
     }
+    try {
+      sessionStorage.setItem("tileclub_fs", "1");
+    } catch {
+      // ignore
+    }
+    setWantFullscreen(true);
+    setFsPrompt(false);
     setGate(false);
   }
 
@@ -401,7 +432,7 @@ export function GameApp() {
     const turnChanged = lastTurnRef.current !== room.turnPlayerId;
     lastVersion.current = key;
     lastTurnRef.current = room.turnPlayerId ?? "";
-    setDraftBoard(room.board.map((set) => [...set]));
+    setDraftBoard(arrangeBoard(room.board));
     if (freshDeal) {
       rememberRackOrder(room.hand);
       setDraftHand([...room.hand]);
@@ -517,10 +548,10 @@ export function GameApp() {
         const same = index === setIndex || (remainingIds.length > 0 && remainingIds.every((id) => set.some((item) => item.id === id)) && set.length === remainingIds.length);
         if (!same || placed) return set;
         placed = true;
-        if (anchorId && anchorId !== tileId) return insertBeside(set, tile, anchorId, before);
-        return [...set, tile];
+        if (anchorId && anchorId !== tileId) return arrangeSet(insertBeside(set, tile, anchorId, before));
+        return arrangeSet([...set, tile]);
       });
-      if (!placed) nextBoard.push([tile]);
+      if (!placed) nextBoard.push(arrangeSet([tile]));
       const nextHand = handNow.filter((item) => item.id !== tileId);
       rememberRackOrder(nextHand);
       setDraftBoard(nextBoard.filter((set) => set.length > 0));
@@ -531,7 +562,7 @@ export function GameApp() {
 
     if (kind === "felt") {
       const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
-      nextBoard.push([tile]);
+      nextBoard.push(arrangeSet([tile]));
       const nextHand = handNow.filter((item) => item.id !== tileId);
       rememberRackOrder(nextHand);
       setDraftBoard(nextBoard);
@@ -597,7 +628,7 @@ export function GameApp() {
     const tile = fromHand ?? fromBoard;
     if (!tile) return;
     const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id));
-    nextBoard[index] = [...nextBoard[index], tile];
+    nextBoard[index] = arrangeSet([...nextBoard[index], tile]);
     const nextHand = fromHand ? draftHand.filter((t) => t.id !== tile.id) : draftHand;
     rememberRackOrder(nextHand);
     setDraftBoard(nextBoard.filter((set) => set.length > 0));
@@ -611,7 +642,7 @@ export function GameApp() {
     const tile = draftHand.find((t) => t.id === selected) ?? draftBoard.flat().find((t) => t.id === selected);
     if (!tile) return;
     const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0);
-    nextBoard.push([tile]);
+    nextBoard.push(arrangeSet([tile]));
     const nextHand = draftHand.some((t) => t.id === tile.id) ? draftHand.filter((t) => t.id !== tile.id) : draftHand;
     rememberRackOrder(nextHand);
     setDraftBoard(nextBoard);
@@ -637,7 +668,7 @@ export function GameApp() {
 
   function resetTurn() {
     if (!room) return;
-    setDraftBoard(room.board.map((set) => [...set]));
+    setDraftBoard(arrangeBoard(room.board));
     const nextHand = orderedHand(room.hand);
     rememberRackOrder(nextHand);
     setDraftHand(nextHand);
@@ -662,9 +693,11 @@ export function GameApp() {
 
   async function commit() {
     if (!draftBoard || !draftHand) return;
+    const board = arrangeBoard(draftBoard);
+    setDraftBoard(board);
     const data = await call({
       type: "play",
-      board: draftBoard.map((set) => set.map((t) => t.id)),
+      board: board.map((set) => set.map((t) => t.id)),
       hand: draftHand.map((t) => t.id),
     });
     if (!data.error) tone("place", soundOn);
@@ -694,6 +727,13 @@ export function GameApp() {
     );
   }
 
+  const restoreFs =
+    wantFullscreen && fsPrompt ? (
+      <button type="button" className="fs-restore" onClick={() => void enterApp()}>
+        {t(lang, "restoreFullscreen")}
+      </button>
+    ) : null;
+
   const rotate = phoneLike && isPortrait ? (
     <div className="rotate">
       <img className="mark" src="/art/icon.jpg" alt="" />
@@ -712,6 +752,7 @@ export function GameApp() {
           <p className="muted">{t(lang, "settingTable")}</p>
         </div>
         {rotate}
+        {restoreFs}
       </div>
     );
   }
@@ -736,6 +777,7 @@ export function GameApp() {
         </div>
         {toast && <div className="toast">{toast}</div>}
         {rotate}
+        {restoreFs}
       </div>
     );
   }
@@ -1282,6 +1324,7 @@ export function GameApp() {
 
       {toast && <div className="toast">{toast}</div>}
       {rotate}
+      {restoreFs}
     </div>
   );
 }

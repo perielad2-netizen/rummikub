@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "./db";
 import {
+  arrangeBoard,
   buildDeck,
   chooseBotPlay,
   handPoints,
@@ -272,7 +273,7 @@ async function runBotsAndTimeouts(room: RoomRow) {
     const choice = chooseBotPlay(current.hand, state.board, current.melded);
     if (choice) {
       current.hand = choice.hand;
-      state.board = choice.board;
+      state.board = arrangeBoard(choice.board);
       current.melded = true;
       state.passes = 0;
       state.lastEvent = "play";
@@ -356,7 +357,11 @@ async function startGame(room: RoomRow, seats: SeatRow[]) {
     }
   }
   for (const seat of seats) {
-    if (seat.is_bot) continue;
+    if (seat.is_bot) {
+      // Table guests still fill the pot so winners earn the full table stakes.
+      pot += room.coin_cost;
+      continue;
+    }
     await sql("update players set coins = coins - $2 where id = $1", [seat.player_id, room.coin_cost]);
     pot += room.coin_cost;
   }
@@ -617,17 +622,18 @@ export async function playTiles(player: PlayerRow, boardIds: string[][], handIds
   if (!Array.isArray(boardIds) || !Array.isArray(handIds)) throw new Error("Invalid move.");
   if (boardIds.length > 40 || handIds.length > 40) throw new Error("Invalid move.");
   const { seat, board, hand } = resolveBoard(state, boardIds, handIds, player.id);
+  const arranged = arrangeBoard(board);
   const check = validatePlay({
     previousBoard: state.board,
     previousHand: seat.hand,
-    nextBoard: board,
+    nextBoard: arranged,
     nextHand: hand,
     alreadyMelded: seat.melded,
   });
   if (!check.ok) throw new Error(check.error);
   seat.hand = hand;
   seat.melded = check.melded;
-  state.board = board;
+  state.board = arranged;
   state.passes = 0;
   state.lastEvent = "play";
   const seats = await seatsOf(fresh.id);

@@ -91,6 +91,51 @@ export function isValidSet(tiles: Tile[]): boolean {
   return setScore(tiles) !== null;
 }
 
+function arrangeRunAscending(tiles: Tile[]): Tile[] {
+  const jokers = tiles.filter((t) => t.joker);
+  const plain = tiles.filter((t) => !t.joker).sort((a, b) => a.value - b.value);
+  if (plain.length === 0) return [...tiles];
+  const n = tiles.length;
+  const min = plain[0].value;
+  const max = plain[plain.length - 1].value;
+  for (let start = Math.max(1, max - n + 1); start <= min; start++) {
+    const end = start + n - 1;
+    if (end > 13) continue;
+    const needed = new Set(Array.from({ length: n }, (_, i) => start + i));
+    if (!plain.every((t) => needed.has(t.value))) continue;
+    const used = new Set<string>();
+    const out: Tile[] = [];
+    let ji = 0;
+    for (let value = start; value <= end; value++) {
+      const tile = plain.find((t) => t.value === value && !used.has(t.id));
+      if (tile) {
+        used.add(tile.id);
+        out.push(tile);
+      } else if (ji < jokers.length) {
+        out.push(jokers[ji++]);
+      } else {
+        break;
+      }
+    }
+    if (out.length === n && ji === jokers.length) return out;
+  }
+  return [...plain, ...jokers];
+}
+
+/** Put runs in ascending order (354 → 345, 321 → 123). Groups stay as groups. */
+export function arrangeSet(tiles: Tile[]): Tile[] {
+  if (tiles.length < 2) return [...tiles];
+  if (groupValue(tiles) !== null) return [...tiles];
+  if (runValues(tiles)) return arrangeRunAscending(tiles);
+  if (!sameColor(tiles)) return [...tiles];
+  const candidate = arrangeRunAscending(tiles);
+  return isValidSet(candidate) ? candidate : [...tiles];
+}
+
+export function arrangeBoard(board: Tile[][]): Tile[][] {
+  return board.map((set) => arrangeSet(set));
+}
+
 export function boardValid(board: Tile[][]): boolean {
   return board.every((set) => set.length >= 3 && isValidSet(set));
 }

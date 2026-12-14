@@ -5,6 +5,7 @@ export const LANG_STORAGE_KEY = "tileclub_lang";
 const en = {
   brand: "Tile Club",
   playFullscreen: "Play fullscreen",
+  restoreFullscreen: "Tap to hide the browser bar",
   gateBlurb: "Play fullscreen in landscape, like the table is in your hands.",
   rotateTitle: "Turn your device sideways",
   rotateBlurb: "Tile Club plays in landscape.",
@@ -134,6 +135,7 @@ type Dict = { [K in keyof typeof en]: string };
 const he: Dict = {
   brand: "Tile Club",
   playFullscreen: "שחק במסך מלא",
+  restoreFullscreen: "לחצו להסתרת שורת הדפדפן",
   gateBlurb: "שחקו במסך מלא לרוחב, כאילו השולחן בידיים שלכם.",
   rotateTitle: "סובבו את המכשיר לרוחב",
   rotateBlurb: "Tile Club מיועד למשחק במצב לרוחב.",
@@ -304,7 +306,23 @@ const ERROR_MAP: Record<string, MessageKey | string> = {
   "Could not update the table.": "he:לא ניתן לעדכן את השולחן.",
   "That did not work.": "he:זה לא עבד.",
   "Unknown action.": "he:פעולה לא מוכרת.",
+  "Every set on the table must be a run or a group of at least three.":
+    "he:כל סט על השולחן חייב להיות רצף או קבוצה של לפחות שלושה.",
+  "A tile was used twice.": "he:אריח שימש פעמיים.",
+  "Those tiles do not match your rack and the table.": "he:האריחים לא תואמים למסילה ולשולחן.",
+  "Play at least one tile from your rack, or draw.": "he:שחקו לפחות אריח אחד מהמסילה, או משכו.",
+  "Tiles cannot move from the table onto your rack.": "he:אי אפשר להעביר אריחים מהשולחן למסילה.",
+  "Your first meld has to be new sets from your own rack.": "he:היציאה הראשונה חייבת להיות סטים חדשים מהמסילה שלכם.",
+  "Leave the table as it is until your first meld is down.": "he:השאירו את השולחן כמו שהוא עד שהיציאה הראשונה תרד.",
+  "Your first meld can use only tiles from your rack.": "he:ביציאה הראשונה אפשר להשתמש רק באריחים מהמסילה.",
+  "Table tiles have to stay on the table.": "he:אריחי השולחן חייבים להישאר על השולחן.",
 };
+
+function translateFirstMeld(message: string): string | null {
+  const match = /^First meld must total at least 30\. This one is (\d+)\.$/.exec(message);
+  if (!match) return null;
+  return `היציאה הראשונה חייבת להגיע ל־30 לפחות. כאן זה ${match[1]}.`;
+}
 
 const CHAT_PHRASE_KEYS: Record<string, MessageKey> = {
   "Good luck!": "phraseGoodLuck",
@@ -371,6 +389,8 @@ export function t(lang: Lang, key: MessageKey, vars?: Record<string, string | nu
 
 export function translateError(lang: Lang, message: string) {
   if (lang === "en") return message;
+  const firstMeld = translateFirstMeld(message);
+  if (firstMeld) return firstMeld;
   const mapped = ERROR_MAP[message];
   if (!mapped) {
     if (message.includes("does not have enough coins")) {
