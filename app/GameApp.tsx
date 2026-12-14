@@ -1,6 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  applyDocumentLang,
+  chatPhrases,
+  detectLang,
+  saveLang,
+  t,
+  translateChatBody,
+  translateError,
+  type Lang,
+} from "../lib/i18n";
+import { arrangeBoard, arrangeSet } from "../lib/rules";
 
 type Tile = { id: string; color: "red" | "blue" | "amber" | "ink"; value: number; joker: boolean };
 type Me = {
@@ -35,6 +46,7 @@ type Room = {
   pot: number;
   turnPlayerId: string | null;
   turnEndsAt: number | null;
+  botReadyAt: number | null;
   poolCount: number;
   board: Tile[][];
   hand: Tile[];
@@ -68,7 +80,6 @@ type Snapshot = {
 };
 
 const PRESETS = ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"];
-const PHRASES = ["Good luck!", "Nice meld!", "Your turn", "Well played", "One moment", "Thanks!"];
 const EMOTES = ["😀", "😂", "😍", "😮", "😢", "😡", "👏", "🔥", "🎉", "😎", "🤔", "👍"];
 
 function portrait(preset: string, image: string | null) {
@@ -88,38 +99,90 @@ function Icon({ name }: { name: string }) {
 }
 
 let audioCtx: AudioContext | null = null;
+function buzz(ctx: AudioContext, start: number, duration: number, volume: number) {
+  const sampleRate = ctx.sampleRate;
+  const count = Math.max(1, Math.floor(sampleRate * duration));
+  const buffer = ctx.createBuffer(1, count, sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < count; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / count);
+  const src = ctx.createBufferSource();
+  const filter = ctx.createBiquadFilter();
+  const gain = ctx.createGain();
+  src.buffer = buffer;
+  filter.type = "bandpass";
+  filter.frequency.value = 1800;
+  filter.Q.value = 0.7;
+  gain.gain.setValueAtTime(volume, start);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  src.connect(filter).connect(gain).connect(ctx.destination);
+  src.start(start);
+  src.stop(start + duration + 0.02);
+}
+function blip(ctx: AudioContext, freq: number, start: number, duration: number, type: OscillatorType, volume: number) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, start);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(volume, start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start + duration + 0.02);
+}
 function tone(kind: string, enabled: boolean) {
   if (!enabled || typeof window === "undefined") return;
   audioCtx ??= new AudioContext();
   const ctx = audioCtx;
   const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  const notes: Record<string, number> = { tap: 420, place: 560, draw: 300, chat: 680, win: 740, error: 180, start: 520 };
-  osc.frequency.value = notes[kind] ?? 440;
-  osc.type = kind === "win" ? "triangle" : "sine";
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + (kind === "win" ? 0.45 : 0.16));
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + 0.5);
-  if (kind === "win") {
-    const second = ctx.createOscillator();
-    const g2 = ctx.createGain();
-    second.frequency.value = 980;
-    second.type = "triangle";
-    g2.gain.setValueAtTime(0.06, now + 0.12);
-    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-    second.connect(g2).connect(ctx.destination);
-    second.start(now + 0.12);
-    second.stop(now + 0.6);
+  if (kind === "tap") {
+    buzz(ctx, now, 0.045, 0.045);
+    blip(ctx, 640, now, 0.07, "triangle", 0.04);
+    return;
   }
+  if (kind === "place") {
+    buzz(ctx, now, 0.06, 0.07);
+    blip(ctx, 420, now, 0.08, "square", 0.03);
+    blip(ctx, 680, now + 0.04, 0.1, "triangle", 0.05);
+    return;
+  }
+  if (kind === "draw") {
+    buzz(ctx, now, 0.08, 0.05);
+    blip(ctx, 260, now, 0.12, "sine", 0.05);
+    blip(ctx, 330, now + 0.07, 0.1, "sine", 0.035);
+    return;
+  }
+  if (kind === "chat") {
+    blip(ctx, 740, now, 0.08, "sine", 0.04);
+    blip(ctx, 980, now + 0.06, 0.1, "sine", 0.03);
+    return;
+  }
+  if (kind === "error") {
+    blip(ctx, 180, now, 0.16, "sawtooth", 0.045);
+    buzz(ctx, now, 0.1, 0.03);
+    return;
+  }
+  if (kind === "start") {
+    [392, 494, 587].forEach((freq, i) => blip(ctx, freq, now + i * 0.08, 0.14, "triangle", 0.05));
+    buzz(ctx, now, 0.12, 0.04);
+    return;
+  }
+  if (kind === "win") {
+    [523, 659, 784, 1046].forEach((freq, i) => blip(ctx, freq, now + i * 0.1, 0.22, "triangle", 0.055));
+    buzz(ctx, now + 0.05, 0.18, 0.035);
+    return;
+  }
+  blip(ctx, 440, now, 0.1, "sine", 0.04);
 }
 
 export function GameApp() {
+  const [lang, setLang] = useState<Lang>("he");
+  const langRef = useRef<Lang>("he");
+  langRef.current = lang;
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [gate, setGate] = useState(true);
+  const [wantFullscreen, setWantFullscreen] = useState(false);
+  const [fsPrompt, setFsPrompt] = useState(false);
   const [isPortrait, setIsPortrait] = useState(false);
   const [phoneLike, setPhoneLike] = useState(false);
   const [tab, setTab] = useState<"play" | "rooms" | "friends" | "me">("play");
@@ -135,6 +198,7 @@ export function GameApp() {
   const [coinCost, setCoinCost] = useState(20);
   const [customChat, setCustomChat] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [draftBoard, setDraftBoard] = useState<Tile[][] | null>(null);
@@ -144,12 +208,34 @@ export function GameApp() {
   const boardRef = useRef<Tile[][] | null>(null);
   const handRef = useRef<Tile[] | null>(null);
   const turnHandRef = useRef<string[]>([]);
+  const rackOrderRef = useRef<string[]>([]);
   const ignoreClick = useRef(false);
   boardRef.current = draftBoard;
   handRef.current = draftHand;
   const [now, setNow] = useState(Date.now());
   const lastVersion = useRef("");
+  const lastTurnRef = useRef("");
   const soundOn = snap?.me.soundOn ?? true;
+
+  function rememberRackOrder(tiles: Tile[]) {
+    rackOrderRef.current = tiles.map((tile) => tile.id);
+  }
+
+  function orderedHand(serverHand: Tile[]) {
+    if (!rackOrderRef.current.length) return [...serverHand];
+    const byId = new Map(serverHand.map((tile) => [tile.id, tile]));
+    const next: Tile[] = [];
+    for (const id of rackOrderRef.current) {
+      const tile = byId.get(id);
+      if (!tile) continue;
+      next.push(tile);
+      byId.delete(id);
+    }
+    for (const tile of serverHand) {
+      if (byId.has(tile.id)) next.push(tile);
+    }
+    return next;
+  }
 
   async function call(body?: Record<string, unknown>) {
     const res = await fetch("/api/game", {
@@ -161,7 +247,7 @@ export function GameApp() {
     if (data.me) setSnap(data);
     if (data.people) setPeople(data.people);
     if (data.error) {
-      setToast(data.error);
+      setToast(translateError(langRef.current, data.error));
       tone("error", soundOn);
     }
     return data;
@@ -171,7 +257,13 @@ export function GameApp() {
     const standalone =
       window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches ||
       (navigator as Navigator & { standalone?: boolean }).standalone === true;
-    if (standalone) setGate(false);
+    if (standalone) {
+      setGate(false);
+      setWantFullscreen(true);
+    } else if (sessionStorage.getItem("tileclub_fs") === "1") {
+      setGate(false);
+      setWantFullscreen(true);
+    }
 
     const measure = () => {
       const touch = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
@@ -187,14 +279,29 @@ export function GameApp() {
       orientation.lock?.("landscape").catch(() => undefined);
     };
     if (standalone) lock();
-    const relock = () => {
-      if (document.visibilityState === "visible") lock();
+
+    const syncFullscreen = () => {
+      const active = Boolean(document.fullscreenElement);
+      if (sessionStorage.getItem("tileclub_fs") === "1" && !active && document.visibilityState === "visible") {
+        setFsPrompt(true);
+      }
+      if (active) setFsPrompt(false);
+      lock();
     };
-    document.addEventListener("visibilitychange", relock);
+    const onVis = () => {
+      if (document.visibilityState === "visible") syncFullscreen();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    window.addEventListener("pageshow", syncFullscreen);
+    window.addEventListener("focus", syncFullscreen);
     return () => {
       window.removeEventListener("resize", measure);
       window.removeEventListener("orientationchange", measure);
-      document.removeEventListener("visibilitychange", relock);
+      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      window.removeEventListener("pageshow", syncFullscreen);
+      window.removeEventListener("focus", syncFullscreen);
     };
   }, []);
 
@@ -216,6 +323,13 @@ export function GameApp() {
     } catch {
       // Some browsers only allow the lock after install or fullscreen.
     }
+    try {
+      sessionStorage.setItem("tileclub_fs", "1");
+    } catch {
+      // ignore
+    }
+    setWantFullscreen(true);
+    setFsPrompt(false);
     setGate(false);
   }
 
@@ -266,7 +380,23 @@ export function GameApp() {
   }, []);
 
   useEffect(() => {
-    call().catch(() => setToast("Could not reach the table."));
+    const next = detectLang();
+    setLang(next);
+    applyDocumentLang(next);
+  }, []);
+
+  useEffect(() => {
+    applyDocumentLang(lang);
+  }, [lang]);
+
+  function setAppLang(next: Lang) {
+    setLang(next);
+    saveLang(next);
+    applyDocumentLang(next);
+  }
+
+  useEffect(() => {
+    call().catch(() => setToast(t(lang, "reachTable")));
     const poll = setInterval(() => {
       call({ type: "sync" }).catch(() => undefined);
     }, 900);
@@ -291,23 +421,39 @@ export function GameApp() {
       setDraftBoard(null);
       setDraftHand(null);
       lastVersion.current = "";
+      rackOrderRef.current = [];
       return;
     }
-    const key = `${room.id}:${room.turnPlayerId}:${room.hand.map((t) => t.id).join(",")}:${room.board.flat().map((t) => t.id).join(",")}`;
-    if (key !== lastVersion.current) {
-      lastVersion.current = key;
-      setDraftBoard(room.board.map((set) => [...set]));
+    const handSet = [...room.hand.map((t) => t.id)].sort().join(",");
+    const boardKey = room.board.map((set) => set.map((t) => t.id).join("-")).join("|");
+    const key = `${room.id}:${room.turnPlayerId}:${handSet}:${boardKey}`;
+    if (key === lastVersion.current) return;
+    const freshDeal = room.lastEvent === "deal" || !lastVersion.current.startsWith(`${room.id}:`);
+    const turnChanged = lastTurnRef.current !== room.turnPlayerId;
+    lastVersion.current = key;
+    lastTurnRef.current = room.turnPlayerId ?? "";
+    setDraftBoard(arrangeBoard(room.board));
+    if (freshDeal) {
+      rememberRackOrder(room.hand);
       setDraftHand([...room.hand]);
+      turnHandRef.current = room.hand.map((t) => t.id);
       setSelected(null);
-      if (room.lastEvent === "deal") tone("start", soundOn);
-      if (room.lastEvent === "play") tone("place", soundOn);
-      if (room.lastEvent === "draw") tone("draw", soundOn);
+    } else {
+      const nextHand = orderedHand(room.hand);
+      rememberRackOrder(nextHand);
+      setDraftHand(nextHand);
+      if (turnChanged && room.turnPlayerId === snap?.me.id) {
+        turnHandRef.current = room.hand.map((t) => t.id);
+        setSelected(null);
+      }
     }
-  }, [room, soundOn]);
+    if (room.lastEvent === "deal") tone("start", soundOn);
+    if (room.lastEvent === "play") tone("place", soundOn);
+    if (room.lastEvent === "draw") tone("draw", soundOn);
+  }, [room, soundOn, snap?.me.id]);
 
   const board = draftBoard ?? room?.board ?? [];
   const hand = draftHand ?? room?.hand ?? [];
-  turnHandRef.current = room?.hand.map((tile) => tile.id) ?? [];
 
   const bubbles = useMemo(() => {
     const map = new Map<string, { body: string; kind: string; at: number }>();
@@ -372,7 +518,7 @@ export function GameApp() {
 
     if (kind === "rack" || kind === "rack-tile") {
       if (!startedInHand) {
-        setToast("Table tiles stay on the table. Move them into another set.");
+        setToast(t(langRef.current, "tableTilesStay"));
         tone("error", soundOn);
         return;
       }
@@ -380,6 +526,7 @@ export function GameApp() {
       const before = anchorId ? x < hit.getBoundingClientRect().left + hit.getBoundingClientRect().width / 2 : false;
       const nextHand = insertBeside(handNow, tile, anchorId === tileId ? null : anchorId, before);
       const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
+      rememberRackOrder(nextHand);
       setDraftHand(nextHand);
       setDraftBoard(nextBoard);
       tone("place", soundOn);
@@ -401,21 +548,25 @@ export function GameApp() {
         const same = index === setIndex || (remainingIds.length > 0 && remainingIds.every((id) => set.some((item) => item.id === id)) && set.length === remainingIds.length);
         if (!same || placed) return set;
         placed = true;
-        if (anchorId && anchorId !== tileId) return insertBeside(set, tile, anchorId, before);
-        return [...set, tile];
+        if (anchorId && anchorId !== tileId) return arrangeSet(insertBeside(set, tile, anchorId, before));
+        return arrangeSet([...set, tile]);
       });
-      if (!placed) nextBoard.push([tile]);
+      if (!placed) nextBoard.push(arrangeSet([tile]));
+      const nextHand = handNow.filter((item) => item.id !== tileId);
+      rememberRackOrder(nextHand);
       setDraftBoard(nextBoard.filter((set) => set.length > 0));
-      setDraftHand(handNow.filter((item) => item.id !== tileId));
+      setDraftHand(nextHand);
       tone("place", soundOn);
       return;
     }
 
     if (kind === "felt") {
       const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
-      nextBoard.push([tile]);
+      nextBoard.push(arrangeSet([tile]));
+      const nextHand = handNow.filter((item) => item.id !== tileId);
+      rememberRackOrder(nextHand);
       setDraftBoard(nextBoard);
-      setDraftHand(handNow.filter((item) => item.id !== tileId));
+      setDraftHand(nextHand);
       tone("place", soundOn);
     }
   }
@@ -477,10 +628,11 @@ export function GameApp() {
     const tile = fromHand ?? fromBoard;
     if (!tile) return;
     const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id));
-    nextBoard[index] = [...nextBoard[index], tile];
+    nextBoard[index] = arrangeSet([...nextBoard[index], tile]);
+    const nextHand = fromHand ? draftHand.filter((t) => t.id !== tile.id) : draftHand;
+    rememberRackOrder(nextHand);
     setDraftBoard(nextBoard.filter((set) => set.length > 0));
-    setDraftHand(draftHand.filter((t) => t.id !== tile.id).concat(fromBoard && !fromHand ? [] : []));
-    if (fromHand) setDraftHand(draftHand.filter((t) => t.id !== tile.id));
+    setDraftHand(nextHand);
     setSelected(null);
     tone("place", soundOn);
   }
@@ -490,9 +642,11 @@ export function GameApp() {
     const tile = draftHand.find((t) => t.id === selected) ?? draftBoard.flat().find((t) => t.id === selected);
     if (!tile) return;
     const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0);
-    nextBoard.push([tile]);
+    nextBoard.push(arrangeSet([tile]));
+    const nextHand = draftHand.some((t) => t.id === tile.id) ? draftHand.filter((t) => t.id !== tile.id) : draftHand;
+    rememberRackOrder(nextHand);
     setDraftBoard(nextBoard);
-    if (draftHand.some((t) => t.id === tile.id)) setDraftHand(draftHand.filter((t) => t.id !== tile.id));
+    setDraftHand(nextHand);
     setSelected(null);
     tone("place", soundOn);
   }
@@ -502,38 +656,48 @@ export function GameApp() {
     const tile = draftBoard.flat().find((t) => t.id === selected);
     if (!tile) return;
     if (!room.hand.some((t) => t.id === tile.id) && !draftHand.some((t) => t.id === tile.id)) {
-      setToast("Table tiles stay on the table. Move them into another set.");
+      setToast(t(langRef.current, "tableTilesStay"));
       return;
     }
+    const nextHand = draftHand.some((t) => t.id === tile.id) ? draftHand : [...draftHand, tile];
+    rememberRackOrder(nextHand);
     setDraftBoard(draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0));
-    if (!draftHand.some((t) => t.id === tile.id)) setDraftHand([...draftHand, tile]);
+    setDraftHand(nextHand);
     setSelected(null);
   }
 
   function resetTurn() {
     if (!room) return;
-    setDraftBoard(room.board.map((set) => [...set]));
-    setDraftHand([...room.hand]);
+    setDraftBoard(arrangeBoard(room.board));
+    const nextHand = orderedHand(room.hand);
+    rememberRackOrder(nextHand);
+    setDraftHand(nextHand);
     setSelected(null);
   }
 
-  function sortHand(mode: "color" | "number") {
+  function sortHand(mode: "numbers" | "colors") {
     if (!draftHand) return;
     const order = { red: 0, blue: 1, amber: 2, ink: 3 };
+    // Numbers (123) = same colors in sequence for runs.
+    // Colors = same numbers together for groups.
     const next = [...draftHand].sort((a, b) => {
       if (a.joker) return 1;
       if (b.joker) return -1;
-      if (mode === "color") return order[a.color] - order[b.color] || a.value - b.value;
+      if (mode === "numbers") return order[a.color] - order[b.color] || a.value - b.value;
       return a.value - b.value || order[a.color] - order[b.color];
     });
+    rememberRackOrder(next);
     setDraftHand(next);
+    tone("tap", soundOn);
   }
 
   async function commit() {
     if (!draftBoard || !draftHand) return;
+    const board = arrangeBoard(draftBoard);
+    setDraftBoard(board);
     const data = await call({
       type: "play",
-      board: draftBoard.map((set) => set.map((t) => t.id)),
+      board: board.map((set) => set.map((t) => t.id)),
       hand: draftHand.map((t) => t.id),
     });
     if (!data.error) tone("place", soundOn);
@@ -556,19 +720,26 @@ export function GameApp() {
     return (
       <div className="gate">
         <img className="mark" src="/art/icon.jpg" alt="" />
-        <h1>Tile Club</h1>
-        <p>Play fullscreen in landscape, like the table is in your hands.</p>
-        <button className="btn primary" onClick={() => enterApp()}>Play fullscreen</button>
+        <h1>{t(lang, "brand")}</h1>
+        <p>{t(lang, "gateBlurb")}</p>
+        <button className="btn primary" onClick={() => enterApp()}>{t(lang, "playFullscreen")}</button>
       </div>
     );
   }
 
+  const restoreFs =
+    wantFullscreen && fsPrompt ? (
+      <button type="button" className="fs-restore" onClick={() => void enterApp()}>
+        {t(lang, "restoreFullscreen")}
+      </button>
+    ) : null;
+
   const rotate = phoneLike && isPortrait ? (
     <div className="rotate">
       <img className="mark" src="/art/icon.jpg" alt="" />
-      <h2>Turn your device sideways</h2>
-      <p>Tile Club plays in landscape.</p>
-      <button className="btn primary" onClick={() => enterApp()}>Lock landscape</button>
+      <h2>{t(lang, "rotateTitle")}</h2>
+      <p>{t(lang, "rotateBlurb")}</p>
+      <button className="btn primary" onClick={() => enterApp()}>{t(lang, "lockLandscape")}</button>
     </div>
   ) : null;
 
@@ -577,10 +748,11 @@ export function GameApp() {
       <div className="welcome">
         <div className="panel">
           <img className="mark" src="/art/icon.jpg" alt="" />
-          <h1>Tile Club</h1>
-          <p className="muted">Setting the table…</p>
+          <h1>{t(lang, "brand")}</h1>
+          <p className="muted">{t(lang, "settingTable")}</p>
         </div>
         {rotate}
+        {restoreFs}
       </div>
     );
   }
@@ -590,21 +762,22 @@ export function GameApp() {
       <div className="welcome">
         <div className="panel">
           <img className="mark" src="/art/icon.jpg" alt="" />
-          <h1>Welcome to Tile Club</h1>
-          <p className="muted">Choose the name friends will see. You start with 100 coins.</p>
+          <h1>{t(lang, "welcomeTitle")}</h1>
+          <p className="muted">{t(lang, "welcomeBlurb")}</p>
           <label className="field">
-            <span>Display name</span>
-            <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={18} placeholder="Your name" />
+            <span>{t(lang, "displayName")}</span>
+            <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={18} placeholder={t(lang, "yourName")} />
           </label>
           <button
             className="btn primary block"
             onClick={() => call({ type: "profile", displayName: nameDraft }).then(() => tone("start", true))}
           >
-            Enter the club
+            {t(lang, "enterClub")}
           </button>
         </div>
         {toast && <div className="toast">{toast}</div>}
         {rotate}
+        {restoreFs}
       </div>
     );
   }
@@ -613,204 +786,289 @@ export function GameApp() {
   const waiting = room && room.status === "waiting";
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <img src="/art/icon.jpg" alt="" />
-          Tile Club
-        </div>
-        <div className="spacer" />
-        <div className="coinpill">
-          <img src="/art/coin.jpg" alt="" />
-          {snap.me.coins}
-        </div>
-        <button
-          className="iconbtn"
-          aria-label={snap.me.soundOn ? "Mute sounds" : "Unmute sounds"}
-          onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
-        >
-          <Icon name={snap.me.soundOn ? "sound" : "mute"} />
-        </button>
-        <button className="iconbtn" aria-label="Fullscreen" onClick={() => enterApp()}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
-          </svg>
-        </button>
-      </header>
+    <div className={`app ${inGame ? "playing" : ""}`}>
+      {!inGame && (
+        <header className="topbar">
+          <div className="brand">
+            <img src="/art/icon.jpg" alt="" />
+            {t(lang, "brand")}
+          </div>
+          <div className="spacer" />
+          <div className="coinpill">
+            <img src="/art/coin.jpg" alt="" />
+            {snap.me.coins}
+          </div>
+          <button
+            className="iconbtn"
+            aria-label={snap.me.soundOn ? t(lang, "muteSounds") : t(lang, "unmuteSounds")}
+            onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
+          >
+            <Icon name={snap.me.soundOn ? "sound" : "mute"} />
+          </button>
+          <button className="iconbtn" aria-label={t(lang, "fullscreen")} onClick={() => enterApp()}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
+            </svg>
+          </button>
+        </header>
+      )}
 
       {waiting && room && (
-        <main className="screen">
-          <div className="hero-card">
-            <div className="muted">Waiting room · {room.code}</div>
-            <h1>{room.name}</h1>
+        <main className="screen wait-fit">
+          <div className="wait-bar">
+            <div>
+              <div className="muted">{t(lang, "waiting")} · {room.code}</div>
+              <strong className="wait-title">{room.name}</strong>
+            </div>
             <div className="chips">
-              <span className="chip">{room.seats.length}/{room.maxPlayers} players</span>
-              <span className="chip">{room.coinCost} coins to enter</span>
+              <span className="chip">{room.seats.length}/{room.maxPlayers}</span>
+              <span className="chip">{room.coinCost} {t(lang, "coinsWord")}</span>
             </div>
           </div>
-          <div className="section-title"><h2>Seats</h2></div>
-          <div className="seats">
+          <div className="seats seats-row">
             {Array.from({ length: room.maxPlayers }).map((_, i) => {
               const seat = room.seats.find((s) => s.seat === i);
-              if (!seat) return <div className="seat empty" key={i}>Open seat</div>;
+              if (!seat) return <div className="seat empty" key={i}>{t(lang, "openSeat")}</div>;
               const bubble = bubbles.get(seat.playerId);
               return (
-                <div className="seat" key={seat.playerId} style={{ position: "relative" }}>
+                <div className="seat" key={seat.playerId}>
                   <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                  <div>
+                  <div className="seat-copy">
                     <strong>{seat.name}</strong>
-                    <div className="muted">{seat.playerId === room.hostId ? "Host" : seat.bot ? "Table guest" : "Ready"}</div>
+                    <div className="muted">{seat.playerId === room.hostId ? t(lang, "host") : t(lang, "ready")}</div>
                   </div>
-                  {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
+                  {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{translateChatBody(lang, bubble.body)}</div>}
                 </div>
               );
             })}
           </div>
-          <div className="actions">
+          <div className="wait-actions">
             {room.hostId === snap.me.id && (
               <>
-                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>Start game</button>
-                <button className="btn" onClick={() => call({ type: "addBot" })}>Seat a table guest</button>
+                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>{t(lang, "start")}</button>
+                <button className="btn" onClick={() => call({ type: "addBot" })}>{t(lang, "addGuest")}</button>
               </>
             )}
-            <button className="btn" onClick={() => setChatOpen((v) => !v)}>Chat</button>
-            <button className="btn coral" onClick={() => call({ type: "leaveRoom" })}>Leave</button>
+            <button className="btn" onClick={() => setChatOpen((v) => !v)}>{t(lang, "chat")}</button>
+            {room.hostId === snap.me.id && snap.social.friends.length > 0 && (
+              <button className="btn" onClick={() => setMenuOpen(true)}>{t(lang, "invite")}</button>
+            )}
+            <button className="btn coral" onClick={() => call({ type: "leaveRoom" })}>{t(lang, "leave")}</button>
           </div>
-          {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} /></div>}
-          {room.hostId === snap.me.id && snap.social.friends.length > 0 && (
-            <>
-              <div className="section-title"><h2>Invite friends</h2></div>
-              {snap.social.friends.map((friend) => (
-                <div className="person" key={friend.id}>
-                  <img className="avatar sm" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
-                  <div className="grow"><strong>{friend.displayName}</strong></div>
-                  <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>Invite</button>
+          <p className="hint compact">{t(lang, "waitHint")}</p>
+          {chatOpen && (
+            <div className="drawer" onClick={() => setChatOpen(false)}>
+              <div className="drawer-panel" ref={chatRef} onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>{t(lang, "chat")}</strong>
+                  <button className="btn small" onClick={() => setChatOpen(false)}>{t(lang, "close")}</button>
                 </div>
-              ))}
-            </>
+                <ChatPanel lang={lang} customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} />
+              </div>
+            </div>
           )}
-          <p className="hint">Share code {room.code}. The table starts on its own when every seat is filled. If seats stay open, table guests sit down after a short wait. Coins are collected when the game begins.</p>
+          {menuOpen && room.hostId === snap.me.id && (
+            <div className="drawer" onClick={() => setMenuOpen(false)}>
+              <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>{t(lang, "inviteFriends")}</strong>
+                  <button className="btn small" onClick={() => setMenuOpen(false)}>{t(lang, "close")}</button>
+                </div>
+                {snap.social.friends.map((friend) => (
+                  <div className="person" key={friend.id}>
+                    <img className="avatar sm" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
+                    <div className="grow"><strong>{friend.displayName}</strong></div>
+                    <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>{t(lang, "invite")}</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </main>
       )}
 
       {inGame && room && (
-        <main className="screen table-screen">
-          <div className="statusline">
-            <span>{room.name}</span>
-            <span>{room.status === "playing" ? (myTurn ? "Your turn" : `${room.seats.find((s) => s.playerId === room.turnPlayerId)?.name ?? "Player"} is playing`) : "Game over"}</span>
-            <span>Pool {room.poolCount}</span>
-            {room.turnEndsAt && room.status === "playing" && <span>{Math.max(0, Math.ceil((room.turnEndsAt - now) / 1000))}s</span>}
-          </div>
-          <div className="table-layout">
-            <div>
-              <div className="opponents">
-                {room.seats.filter((s) => s.playerId !== snap.me.id).map((seat) => {
-                  const bubble = bubbles.get(seat.playerId);
-                  return (
-                    <div className={`opp ${room.turnPlayerId === seat.playerId ? "turn" : ""}`} key={seat.playerId}>
-                      {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
-                      <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                      <b>{seat.name}</b>
-                      <div className="muted">{seat.tileCount} tiles</div>
-                    </div>
-                  );
-                })}
-                <div className={`opp ${myTurn ? "turn" : ""}`} style={{ position: "relative" }}>
-                  {bubbles.get(snap.me.id) && (
-                    <div className={`bubble ${bubbles.get(snap.me.id)?.kind === "emoji" ? "emoji" : ""}`}>{bubbles.get(snap.me.id)?.body}</div>
-                  )}
-                  <img className="avatar" src={portrait(snap.me.avatarPreset, snap.me.avatarImage)} alt="" />
-                  <b>You</b>
-                  <div className="muted">{hand.length} tiles</div>
-                </div>
-              </div>
-              <div
-                className={`felt ${dropHint === "felt" ? "over" : ""}`}
-                data-drop="felt"
-                onClick={() => {
-                  if (ignoreClick.current) return;
-                  if (selected) placeNewSet();
-                }}
-              >
-                {board.length === 0 && <div className="muted" data-drop="felt">Drag a tile here to start a set, or tap a tile and then tap the table.</div>}
-                {board.map((set, index) => (
-                  <div
-                    className={`set ${selected ? "hot" : ""} ${dropHint === `set-${index}` ? "over" : ""}`}
-                    data-drop="set"
-                    data-index={index}
-                    key={set.map((t) => t.id).join("-") || index}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (ignoreClick.current) return;
-                      if (selected) placeOnSet(index);
-                    }}
-                  >
-                    {set.map((tile) => (
-                      <TileView
-                        key={tile.id}
-                        tile={tile}
-                        selected={selected === tile.id}
-                        dragging={drag?.id === tile.id}
-                        dropKind="board"
-                        setIndex={index}
-                        onPointerDown={onTilePointerDown}
-                      />
-                    ))}
+        <main className="screen table-screen board-fit">
+          {(() => {
+            const turnSeat = room.seats.find((s) => s.playerId === room.turnPlayerId);
+            const thinking =
+              room.status === "playing" &&
+              !!turnSeat &&
+              turnSeat.playerId !== snap.me.id &&
+              !!room.botReadyAt &&
+              room.botReadyAt > now;
+            const turnLabel =
+              room.status !== "playing"
+                ? t(lang, "gameOver")
+                : myTurn
+                  ? t(lang, "yourTurn")
+                  : thinking
+                    ? t(lang, "isThinking", { name: turnSeat?.name ?? t(lang, "player") })
+                    : t(lang, "isPlaying", { name: turnSeat?.name ?? t(lang, "player") });
+            return (
+              <>
+                <div className="board-top">
+                  <div className="opponents">
+                    {room.seats.map((seat) => {
+                      const bubble = bubbles.get(seat.playerId);
+                      const mine = seat.playerId === snap.me.id;
+                      return (
+                        <div className={`opp ${room.turnPlayerId === seat.playerId ? "turn" : ""} ${thinking && room.turnPlayerId === seat.playerId ? "thinking" : ""}`} key={seat.playerId}>
+                          {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{translateChatBody(lang, bubble.body)}</div>}
+                          <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                          <b>{mine ? t(lang, "you") : seat.name}</b>
+                          <div className="muted">{mine ? hand.length : seat.tileCount}</div>
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
-              <div className="rack-wrap" data-drop="rack">
-                <div className={`rack ${dropHint === "rack" ? "over" : ""}`} data-drop="rack">
-                  {hand.map((tile) => (
-                    <TileView
-                      key={tile.id}
-                      tile={tile}
-                      selected={selected === tile.id}
-                      dragging={drag?.id === tile.id}
-                      dropKind="rack"
-                      onPointerDown={onTilePointerDown}
-                    />
-                  ))}
+                  <div className="board-meta">
+                    <span className={`turn-pill ${myTurn ? "mine" : ""}`}>{turnLabel}</span>
+                    <span className="meta-chip">{t(lang, "pool")} {room.poolCount}</span>
+                    <span className="meta-chip">{t(lang, "pot")} {room.pot}</span>
+                    {room.turnEndsAt && room.status === "playing" && (
+                      <span className="meta-chip timer">{Math.max(0, Math.ceil((room.turnEndsAt - now) / 1000))}s</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="actions">
-                <button className="btn small" onClick={() => sortHand("color")}>Sort colors</button>
-                <button className="btn small" onClick={() => sortHand("number")}>Sort numbers</button>
-                <button className="btn small" onClick={placeNewSet} disabled={!selected}>New set</button>
-                <button className="btn small" onClick={returnSelected} disabled={!selected}>Return</button>
-                <button className="btn small" onClick={resetTurn}>Undo</button>
-                <button className="btn small" onClick={() => call({ type: "draw" })} disabled={!myTurn}>Draw</button>
-                <button className="btn primary small" onClick={commit} disabled={!myTurn}>Play</button>
-                <button className="btn small" onClick={() => setChatOpen((v) => !v)}>Emotes</button>
-                <button className="btn small" onClick={() => setRulesOpen(true)}>Rules</button>
-                <button
-                  className="btn coral small"
+
+                <div
+                  className={`felt ${dropHint === "felt" ? "over" : ""}`}
+                  data-drop="felt"
                   onClick={() => {
-                    if (room.status === "playing" && !window.confirm("Leave this game? Your entry stays in the pot.")) return;
-                    call({ type: "leaveRoom" });
+                    if (ignoreClick.current) return;
+                    if (selected) placeNewSet();
                   }}
                 >
-                  Leave
-                </button>
-              </div>
-              {!room.melded && <p className="hint">First meld must total at least 30, using only tiles from your rack.</p>}
-              <p className="hint">Drag tiles onto a set or the table. Drop a tile from your rack back onto the rack to return it.</p>
-              {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} /></div>}
-            </div>
-            <aside className="card">
-              <strong>This table</strong>
-              <p className="muted">Pot {room.pot} coins. Table guests play free.</p>
-              {room.seats.map((seat) => (
-                <div className="person" key={seat.playerId}>
-                  <img className="avatar sm" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                  <div className="grow">
-                    <strong>{seat.name}</strong>
-                    <div className="muted">{seat.melded ? "Melded" : "Not melded yet"}</div>
+                  <div className="felt-edge" aria-hidden="true" />
+                  {board.length === 0 && (
+                    <div className="felt-empty" data-drop="felt">
+                      {myTurn ? t(lang, "dragTiles") : t(lang, "waitingTable")}
+                    </div>
+                  )}
+                  {board.map((set, index) => (
+                    <div
+                      className={`set ${selected ? "hot" : ""} ${dropHint === `set-${index}` ? "over" : ""}`}
+                      data-drop="set"
+                      data-index={index}
+                      key={set.map((t) => t.id).join("-") || index}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (ignoreClick.current) return;
+                        if (selected) placeOnSet(index);
+                      }}
+                    >
+                      {set.map((tile) => (
+                        <TileView
+                          key={tile.id}
+                          tile={tile}
+                          selected={selected === tile.id}
+                          dragging={drag?.id === tile.id}
+                          dropKind="board"
+                          setIndex={index}
+                          onPointerDown={onTilePointerDown}
+                        />
+                      ))}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rack-dock">
+                  <div className="rack-wrap" data-drop="rack">
+                    <div className={`rack ${dropHint === "rack" ? "over" : ""}`} data-drop="rack">
+                      {hand.map((tile) => (
+                        <TileView
+                          key={tile.id}
+                          tile={tile}
+                          selected={selected === tile.id}
+                          dragging={drag?.id === tile.id}
+                          dropKind="rack"
+                          onPointerDown={onTilePointerDown}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="board-toolbar">
+                    <button className="tool-btn" onClick={() => sortHand("numbers")} title={t(lang, "sortNumbers")}>
+                      <span className="sort-123" aria-hidden="true">123</span>
+                    </button>
+                    <button className="tool-btn" onClick={() => sortHand("colors")} title={t(lang, "sortColors")}>
+                      <span className="sort-swatches" aria-hidden="true">
+                        <i className="sw red" />
+                        <i className="sw blue" />
+                        <i className="sw amber" />
+                        <i className="sw ink" />
+                      </span>
+                    </button>
+                    <button className="tool-btn" onClick={resetTurn} title={t(lang, "undo")}>{t(lang, "undo")}</button>
+                    <button className="tool-btn" onClick={() => call({ type: "draw" })} disabled={!myTurn}>{t(lang, "draw")}</button>
+                    <button className="tool-btn primary" onClick={commit} disabled={!myTurn}>{t(lang, "play")}</button>
+                    <button className="tool-btn" onClick={() => { setChatOpen(true); setMenuOpen(false); }}>{t(lang, "emotes")}</button>
+                    <button className="tool-btn" onClick={() => { setMenuOpen(true); setChatOpen(false); }}>{t(lang, "menu")}</button>
                   </div>
                 </div>
-              ))}
-            </aside>
-          </div>
+              </>
+            );
+          })()}
+
+          {chatOpen && (
+            <div className="drawer" onClick={() => setChatOpen(false)}>
+              <div className="drawer-panel" ref={chatRef} onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>{t(lang, "emotesChat")}</strong>
+                  <button className="btn small" onClick={() => setChatOpen(false)}>{t(lang, "close")}</button>
+                </div>
+                <ChatPanel lang={lang} customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} />
+              </div>
+            </div>
+          )}
+
+          {menuOpen && (
+            <div className="drawer" onClick={() => setMenuOpen(false)}>
+              <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>{room.name}</strong>
+                  <button className="btn small" onClick={() => setMenuOpen(false)}>{t(lang, "close")}</button>
+                </div>
+                <p className="muted">{t(lang, "codePot", { code: room.code, pot: room.pot })}</p>
+                <div className="menu-list">
+                  {room.seats.map((seat) => (
+                    <div className="person" key={seat.playerId}>
+                      <img className="avatar sm" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                      <div className="grow">
+                        <strong>{seat.playerId === snap.me.id ? t(lang, "you") : seat.name}</strong>
+                        <div className="muted">{seat.melded ? t(lang, "melded") : t(lang, "notMelded")} · {t(lang, "tilesCount", { count: seat.playerId === snap.me.id ? hand.length : seat.tileCount })}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="actions stack">
+                  <button className="btn" onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}>
+                    {snap.me.soundOn ? t(lang, "soundsOn") : t(lang, "soundsOff")}
+                  </button>
+                  <div className="lang-row">
+                    <span className="muted">{t(lang, "language")}</span>
+                    <button className={`btn small ${lang === "he" ? "primary" : ""}`} onClick={() => setAppLang("he")}>{t(lang, "hebrew")}</button>
+                    <button className={`btn small ${lang === "en" ? "primary" : ""}`} onClick={() => setAppLang("en")}>{t(lang, "english")}</button>
+                  </div>
+                  <button className="btn" onClick={() => enterApp()}>{t(lang, "fullscreen")}</button>
+                  <button className="btn" onClick={() => { setMenuOpen(false); setRulesOpen(true); }}>{t(lang, "rules")}</button>
+                  <button className="btn" onClick={placeNewSet} disabled={!selected}>{t(lang, "newSet")}</button>
+                  <button className="btn" onClick={returnSelected} disabled={!selected}>{t(lang, "returnSelection")}</button>
+                  <button
+                    className="btn coral"
+                    onClick={() => {
+                      if (room.status === "playing" && !window.confirm(t(lang, "leaveConfirm"))) return;
+                      setMenuOpen(false);
+                      call({ type: "leaveRoom" });
+                    }}
+                  >
+                    {t(lang, "leaveTable")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </main>
       )}
 
@@ -820,47 +1078,47 @@ export function GameApp() {
             <>
               <div className="hero">
                 <div className="hero-card">
-                  <h1>Pull up a chair</h1>
-                  <p>Open a table, sit with friends, and play the tiles. A default seat costs 20 coins.</p>
+                  <h1>{t(lang, "pullUpChair")}</h1>
+                  <p>{t(lang, "lobbyBlurb")}</p>
                   <div className="row" style={{ marginTop: 14 }}>
-                    <button className="btn primary" onClick={() => call({ type: "quickPlay" })}>Quick play</button>
-                    <button className="btn" onClick={() => setCreateOpen(true)}>Create room</button>
+                    <button className="btn primary" onClick={() => call({ type: "quickPlay", name: t(lang, "defaultTableName", { name: snap.me.displayName }) })}>{t(lang, "quickPlay")}</button>
+                    <button className="btn" onClick={() => setCreateOpen(true)}>{t(lang, "createRoom")}</button>
                   </div>
                 </div>
                 <div className="card">
                   <strong>{snap.me.displayName}</strong>
-                  <p className="muted">{snap.me.wins} wins · {snap.me.gamesPlayed} games</p>
-                  <button className="btn small" onClick={() => setRulesOpen(true)}>How to play</button>
+                  <p className="muted">{t(lang, "winsGames", { wins: snap.me.wins, games: snap.me.gamesPlayed })}</p>
+                  <button className="btn small" onClick={() => setRulesOpen(true)}>{t(lang, "howToPlay")}</button>
                 </div>
               </div>
               {snap.lobby.invites.length > 0 && (
                 <>
-                  <div className="section-title"><h2>Invites</h2></div>
+                  <div className="section-title"><h2>{t(lang, "invites")}</h2></div>
                   {snap.lobby.invites.map((invite) => (
                     <div className="card room" key={invite.id}>
                       <div>
-                        <strong>{invite.from_name} invited you</strong>
-                        <div className="muted">{invite.name} · {invite.coin_cost} coins</div>
+                        <strong>{t(lang, "invitedYou", { name: invite.from_name })}</strong>
+                        <div className="muted">{invite.name} · {invite.coin_cost} {t(lang, "coinsWord")}</div>
                       </div>
-                      <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: invite.room_id })}>Join</button>
+                      <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: invite.room_id })}>{t(lang, "join")}</button>
                     </div>
                   ))}
                 </>
               )}
-              <div className="section-title"><h2>Waiting rooms</h2><span className="muted">{snap.lobby.rooms.length} open</span></div>
-              {snap.lobby.rooms.length === 0 && <div className="card muted">No tables are waiting. Create one and friends can join.</div>}
+              <div className="section-title"><h2>{t(lang, "waitingRooms")}</h2><span className="muted">{t(lang, "openCount", { count: snap.lobby.rooms.length })}</span></div>
+              {snap.lobby.rooms.length === 0 && <div className="card muted">{t(lang, "noTablesWaiting")}</div>}
               <div className="lobby-grid">
                 {snap.lobby.rooms.map((item) => (
                   <div className="card room" key={item.id}>
                     <div>
                       <strong>{item.name}</strong>
-                      <div className="muted">Hosted by {item.hostName} · {item.code}</div>
+                      <div className="muted">{t(lang, "hostedBy", { name: item.hostName, code: item.code })}</div>
                       <div className="chips">
                         <span className="chip">{item.seated}/{item.maxPlayers}</span>
-                        <span className="chip">{item.coinCost} coins</span>
+                        <span className="chip">{item.coinCost} {t(lang, "coinsWord")}</span>
                       </div>
                     </div>
-                    <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })} disabled={item.seated >= item.maxPlayers}>Join</button>
+                    <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })} disabled={item.seated >= item.maxPlayers}>{t(lang, "join")}</button>
                   </div>
                 ))}
               </div>
@@ -869,89 +1127,89 @@ export function GameApp() {
 
           {tab === "rooms" && (
             <>
-              <div className="section-title"><h2>Rooms</h2></div>
+              <div className="section-title"><h2>{t(lang, "rooms")}</h2></div>
               <div className="card">
                 <label className="field">
-                  <span>Join with a code</span>
+                  <span>{t(lang, "joinWithCode")}</span>
                   <input value={codeDraft} onChange={(e) => setCodeDraft(e.target.value.toUpperCase())} maxLength={6} placeholder="ABC123" />
                 </label>
-                <button className="btn primary" onClick={() => call({ type: "joinCode", code: codeDraft })}>Join table</button>
+                <button className="btn primary" onClick={() => call({ type: "joinCode", code: codeDraft })}>{t(lang, "joinTable")}</button>
               </div>
-              <div className="section-title"><h2>Waiting rooms</h2></div>
+              <div className="section-title"><h2>{t(lang, "waitingRooms")}</h2></div>
               {snap.lobby.rooms.map((item) => (
                 <div className="card room" key={item.id}>
                   <div>
                     <strong>{item.name}</strong>
-                    <div className="muted">{item.seated}/{item.maxPlayers} · {item.coinCost} coins · {item.code}</div>
+                    <div className="muted">{item.seated}/{item.maxPlayers} · {item.coinCost} {t(lang, "coinsWord")} · {item.code}</div>
                   </div>
-                  <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })}>Join</button>
+                  <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })}>{t(lang, "join")}</button>
                 </div>
               ))}
-              <button className="btn block" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>Create room</button>
+              <button className="btn block" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>{t(lang, "createRoom")}</button>
             </>
           )}
 
           {tab === "friends" && (
             <>
-              <div className="section-title"><h2>Friends</h2></div>
+              <div className="section-title"><h2>{t(lang, "friends")}</h2></div>
               <div className="card">
                 <label className="field">
-                  <span>Find a player</span>
-                  <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name" />
+                  <span>{t(lang, "findPlayer")}</span>
+                  <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t(lang, "namePlaceholder")} />
                 </label>
-                <button className="btn" onClick={() => call({ type: "search", query })}>Search</button>
+                <button className="btn" onClick={() => call({ type: "search", query })}>{t(lang, "search")}</button>
                 {(people ?? []).map((person) => (
                   <div className="person" key={person.id}>
                     <img className="avatar sm" src={portrait(person.avatarPreset, person.avatarImage)} alt="" />
                     <div className="grow"><strong>{person.displayName}</strong></div>
-                    <button className="btn small" onClick={() => call({ type: "friendRequest", playerId: person.id })}>Add</button>
+                    <button className="btn small" onClick={() => call({ type: "friendRequest", playerId: person.id })}>{t(lang, "add")}</button>
                   </div>
                 ))}
               </div>
-              {snap.social.incoming.length > 0 && <div className="section-title"><h2>Requests</h2></div>}
+              {snap.social.incoming.length > 0 && <div className="section-title"><h2>{t(lang, "requests")}</h2></div>}
               {snap.social.incoming.map((req) => (
                 <div className="person" key={req.id}>
                   <img className="avatar sm" src={portrait(req.avatarPreset, req.avatarImage)} alt="" />
                   <div className="grow"><strong>{req.displayName}</strong></div>
-                  <button className="btn small primary" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: true })}>Accept</button>
-                  <button className="btn small" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: false })}>Decline</button>
+                  <button className="btn small primary" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: true })}>{t(lang, "accept")}</button>
+                  <button className="btn small" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: false })}>{t(lang, "decline")}</button>
                 </div>
               ))}
-              <div className="section-title"><h2>Your friends</h2></div>
-              {snap.social.friends.length === 0 && <div className="card muted">No friends yet. Search by name to send a request.</div>}
+              <div className="section-title"><h2>{t(lang, "yourFriends")}</h2></div>
+              {snap.social.friends.length === 0 && <div className="card muted">{t(lang, "noFriends")}</div>}
               {snap.social.friends.map((friend) => (
                 <div className="person" key={friend.id}>
                   <img className="avatar" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
                   <div className="grow">
                     <strong>{friend.displayName}</strong>
-                    <div className="muted">{friend.coins} coins</div>
+                    <div className="muted">{friend.coins} {t(lang, "coinsWord")}</div>
                   </div>
-                  <button className="btn small" onClick={() => call({ type: "friendRemove", playerId: friend.id })}>Remove</button>
+                  <button className="btn small" onClick={() => call({ type: "friendRemove", playerId: friend.id })}>{t(lang, "remove")}</button>
                 </div>
               ))}
               {snap.social.outgoing.map((req) => (
-                <div className="muted" key={req.id}>Waiting for {req.displayName}</div>
+                <div className="muted" key={req.id}>{t(lang, "waitingFor", { name: req.displayName })}</div>
               ))}
             </>
           )}
 
           {tab === "me" && (
             <>
-              <div className="section-title"><h2>Profile</h2></div>
+              <div className="section-title"><h2>{t(lang, "profile")}</h2></div>
               <div className="card" style={{ display: "grid", justifyItems: "center", gap: 10 }}>
                 <img className="avatar lg" src={portrait(snap.me.avatarPreset, snap.me.avatarImage)} alt="" />
                 <strong>{snap.me.displayName}</strong>
-                <div className="muted">{snap.me.coins} coins · {snap.me.wins} wins</div>
+                <div className="muted">{t(lang, "coinsWins", { coins: snap.me.coins, wins: snap.me.wins })}</div>
                 <label className="btn small">
-                  Add a photo
+                  {t(lang, "addPhoto")}
                   <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onPhoto(e.target.files?.[0])} />
                 </label>
               </div>
               <label className="field">
-                <span>Display name</span>
+                <span>{t(lang, "displayName")}</span>
                 <input defaultValue={snap.me.displayName} maxLength={18} onBlur={(e) => call({ type: "profile", displayName: e.target.value })} />
               </label>
-              <div className="section-title"><h2>Portraits</h2></div>
+              <div className="section-title"><h2>{t(lang, "portraits")}</h2></div>
               <div className="portraits">
                 {PRESETS.map((preset) => (
                   <button key={preset} aria-label={`Portrait ${preset}`} className={!snap.me.avatarImage && snap.me.avatarPreset === preset ? "on" : ""} onClick={() => call({ type: "profile", avatarPreset: preset })}>
@@ -959,11 +1217,18 @@ export function GameApp() {
                   </button>
                 ))}
               </div>
-              <div className="section-title"><h2>Settings</h2></div>
+              <div className="section-title"><h2>{t(lang, "settings")}</h2></div>
               <button className="btn" onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}>
-                Sounds {snap.me.soundOn ? "on" : "off"}
+                {snap.me.soundOn ? t(lang, "soundsOn") : t(lang, "soundsOff")}
               </button>
-              <p className="hint">Signed-in players keep this profile. On this preview, the table remembers this browser.</p>
+              <div className="lang-picker">
+                <span className="muted">{t(lang, "language")}</span>
+                <div className="row">
+                  <button className={`btn ${lang === "he" ? "primary" : ""}`} onClick={() => setAppLang("he")}>{t(lang, "hebrew")}</button>
+                  <button className={`btn ${lang === "en" ? "primary" : ""}`} onClick={() => setAppLang("en")}>{t(lang, "english")}</button>
+                </div>
+              </div>
+              <p className="hint">{t(lang, "profileHint")}</p>
             </>
           )}
         </main>
@@ -972,10 +1237,10 @@ export function GameApp() {
       {!room && (
         <nav className="nav">
           {([
-            ["play", "Play"],
-            ["rooms", "Rooms"],
-            ["friends", "Friends"],
-            ["me", "Profile"],
+            ["play", t(lang, "navPlay")],
+            ["rooms", t(lang, "navRooms")],
+            ["friends", t(lang, "navFriends")],
+            ["me", t(lang, "navMe")],
           ] as const).map(([id, label]) => (
             <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
               <Icon name={id === "me" ? "me" : id} />
@@ -988,31 +1253,32 @@ export function GameApp() {
       {createOpen && (
         <div className="sheet" onClick={() => setCreateOpen(false)}>
           <div className="panel" onClick={(e) => e.stopPropagation()}>
-            <h2>Create room</h2>
+            <h2>{t(lang, "createRoom")}</h2>
             <label className="field">
-              <span>Table name</span>
-              <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder="Friday tiles" maxLength={24} />
+              <span>{t(lang, "tableName")}</span>
+              <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder={t(lang, "fridayTiles")} maxLength={24} />
             </label>
             <label className="field">
-              <span>Players</span>
+              <span>{t(lang, "players")}</span>
               <select value={maxPlayers} onChange={(e) => setMaxPlayers(Number(e.target.value))}>
-                <option value={2}>2 players</option>
-                <option value={3}>3 players</option>
-                <option value={4}>4 players</option>
+                <option value={2}>{t(lang, "playersCount", { count: 2 })}</option>
+                <option value={3}>{t(lang, "playersCount", { count: 3 })}</option>
+                <option value={4}>{t(lang, "playersCount", { count: 4 })}</option>
               </select>
             </label>
             <label className="field">
-              <span>Coins to enter</span>
+              <span>{t(lang, "coinsToEnter")}</span>
               <input type="number" min={0} max={100} value={coinCost} onChange={(e) => setCoinCost(Number(e.target.value))} />
             </label>
             <button
               className="btn primary block"
               onClick={async () => {
-                const data = await call({ type: "createRoom", name: roomName, maxPlayers, coinCost });
+                const name = roomName.trim() || t(lang, "defaultTableName", { name: snap.me.displayName });
+                const data = await call({ type: "createRoom", name, maxPlayers, coinCost });
                 if (!data.error) setCreateOpen(false);
               }}
             >
-              Open table
+              {t(lang, "openTable")}
             </button>
           </div>
         </div>
@@ -1021,12 +1287,12 @@ export function GameApp() {
       {rulesOpen && (
         <div className="sheet" onClick={() => setRulesOpen(false)}>
           <div className="panel" onClick={(e) => e.stopPropagation()}>
-            <h2>Basic rules</h2>
-            <p>Each player starts with 14 tiles. A set is a run of three or more in one color, or a group of three or four of the same number in different colors.</p>
-            <p>Your first meld must total at least 30 and uses only your own tiles. After that you may rearrange the table, as long as every set stays valid and you play at least one tile.</p>
-            <p>If you cannot play, draw a tile. Empty your rack to win. If the pool is empty and everyone passes, the lowest rack wins.</p>
-            <p>The pot is every seat's entry. Four players: winner 75%, second 25%. Three players: winner 90%, second 10%. Two players: winner takes all.</p>
-            <button className="btn primary block" onClick={() => setRulesOpen(false)}>Close</button>
+            <h2>{t(lang, "basicRules")}</h2>
+            <p>{t(lang, "rules1")}</p>
+            <p>{t(lang, "rules2")}</p>
+            <p>{t(lang, "rules3")}</p>
+            <p>{t(lang, "rules4")}</p>
+            <button className="btn primary block" onClick={() => setRulesOpen(false)}>{t(lang, "close")}</button>
           </div>
         </div>
       )}
@@ -1034,14 +1300,14 @@ export function GameApp() {
       {room?.status === "finished" && room.result && (
         <div className="result">
           <div className="panel">
-            <h2>Table results</h2>
+            <h2>{t(lang, "tableResults")}</h2>
             {room.result.map((row) => (
               <div className="place" key={row.playerId}>
                 <span>{row.place}. {row.name}</span>
-                <span>{row.coins} coins</span>
+                <span>{row.coins} {t(lang, "coinsWord")}</span>
               </div>
             ))}
-            <button className="btn primary block" onClick={() => { tone("win", soundOn); call({ type: "leaveRoom" }); }}>Back to the club</button>
+            <button className="btn primary block" onClick={() => { tone("win", soundOn); call({ type: "leaveRoom" }); }}>{t(lang, "backToClub")}</button>
           </div>
         </div>
       )}
@@ -1058,6 +1324,7 @@ export function GameApp() {
 
       {toast && <div className="toast">{toast}</div>}
       {rotate}
+      {restoreFs}
     </div>
   );
 }
@@ -1093,10 +1360,12 @@ function TileView({
 }
 
 function ChatPanel({
+  lang,
   customChat,
   setCustomChat,
   onSend,
 }: {
+  lang: Lang;
   customChat: string;
   setCustomChat: (value: string) => void;
   onSend: (kind: string, body: string) => void;
@@ -1109,7 +1378,7 @@ function ChatPanel({
         ))}
       </div>
       <div className="phrases">
-        {PHRASES.map((phrase) => (
+        {chatPhrases(lang).map((phrase) => (
           <button key={phrase} onClick={() => onSend("text", phrase)}>{phrase}</button>
         ))}
       </div>
@@ -1117,7 +1386,7 @@ function ChatPanel({
         <input
           value={customChat}
           maxLength={80}
-          placeholder="Write a short line"
+          placeholder={t(lang, "writeLine")}
           onChange={(e) => setCustomChat(e.target.value)}
           style={{ flex: 1, borderRadius: 12, border: "1px solid var(--line)", background: "rgba(8,28,24,0.55)", color: "inherit", padding: "10px" }}
         />
@@ -1129,7 +1398,7 @@ function ChatPanel({
             setCustomChat("");
           }}
         >
-          Send
+          {t(lang, "send")}
         </button>
       </div>
     </div>

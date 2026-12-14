@@ -21,6 +21,8 @@ export type GameState = {
   pool: Tile[];
   turn: number;
   turnEndsAt: number;
+  botReadyAt: number | null;
+  botCueSent: boolean;
   passes: number;
   winnerId: string | null;
   finished: boolean;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "./db";
 import {
+  arrangeBoard,
   buildDeck,
   chooseBotPlay,
   handPoints,
@@ -157,9 +158,28 @@ async function finishGame(room: RoomRow, state: GameState, seats: SeatRow[], rea
   await saveRoom(room, state, "finished");
 }
 
+function botThinkDelay(seat: { melded: boolean; hand: unknown[] }) {
+  const hardStart = seat.melded ? 2_400 : 3_600;
+  const span = seat.melded ? 5_200 : 7_200;
+  const pile = Math.min(2_400, seat.hand.length * 90);
+  return hardStart + pile + Math.floor(Math.random() * span);
+}
+
+function armBotThink(state: GameState) {
+  const seat = state.seats[state.turn];
+  if (seat?.bot) {
+    state.botReadyAt = Date.now() + botThinkDelay(seat);
+    state.botCueSent = false;
+  } else {
+    state.botReadyAt = null;
+    state.botCueSent = false;
+  }
+}
+
 function advance(state: GameState) {
   state.turn = (state.turn + 1) % state.seats.length;
   state.turnEndsAt = Date.now() + 75_000;
+  armBotThink(state);
 }
 
 function drawFor(state: GameState, seatIndex: number) {
@@ -188,10 +208,41 @@ async function settle(room: RoomRow, state: GameState, seats: SeatRow[]) {
   }
 }
 
+async function maybeBotReaction(room: RoomRow, playerId: string, kind: "think" | "play" | "draw") {
+  const chance = kind === "think" ? 0.34 : 0.2;
+  if (Math.random() > chance) return;
+  const lines =
+    kind === "think"
+      ? [
+          { kind: "emoji", body: "🤔" },
+          { kind: "text", body: "One moment" },
+          { kind: "text", body: "Hmm" },
+        ]
+      : kind === "draw"
+        ? [
+            { kind: "emoji", body: "😅" },
+            { kind: "text", body: "Alright…" },
+            { kind: "emoji", body: "😮" },
+          ]
+        : [
+            { kind: "text", body: "Nice meld!" },
+            { kind: "emoji", body: "👍" },
+            { kind: "emoji", body: "😎" },
+            { kind: "emoji", body: "🔥" },
+          ];
+  const pick = lines[Math.floor(Math.random() * lines.length)];
+  await sql(
+    `insert into chat_messages (id, room_id, player_id, kind, body) values ($1, $2, $3, $4, $5)`,
+    [randomUUID(), room.id, playerId, pick.kind, pick.body],
+  );
+}
+
 async function runBotsAndTimeouts(room: RoomRow) {
   if (room.status !== "playing") return;
   const state = parseState(room.state);
   if (!state || state.finished) return;
+  if (state.botReadyAt === undefined) state.botReadyAt = null;
+  if (state.botCueSent === undefined) state.botCueSent = false;
   const seats = await seatsOf(room.id);
   let guard = 0;
   while (guard++ < 8 && room.status === "playing" && !state.finished) {
@@ -206,16 +257,32 @@ async function runBotsAndTimeouts(room: RoomRow) {
       continue;
     }
     if (!current.bot) break;
+    if (!state.botReadyAt) {
+      armBotThink(state);
+      await saveRoom(room, state, "playing");
+      break;
+    }
+    if (Date.now() < state.botReadyAt) {
+      if (!state.botCueSent) {
+        state.botCueSent = true;
+        await maybeBotReaction(room, current.playerId, "think");
+        await saveRoom(room, state, "playing");
+      }
+      break;
+    }
     const choice = chooseBotPlay(current.hand, state.board, current.melded);
     if (choice) {
       current.hand = choice.hand;
-      state.board = choice.board;
+      state.board = arrangeBoard(choice.board);
       current.melded = true;
       state.passes = 0;
       state.lastEvent = "play";
+      await maybeBotReaction(room, current.playerId, "play");
     } else {
       drawFor(state, state.turn);
+      await maybeBotReaction(room, current.playerId, "draw");
     }
+    state.botReadyAt = null;
     if (current.hand.length === 0) {
       state.winnerId = current.playerId;
       await finishGame(room, state, seats, "rack");
@@ -290,7 +357,11 @@ async function startGame(room: RoomRow, seats: SeatRow[]) {
     }
   }
   for (const seat of seats) {
-    if (seat.is_bot) continue;
+    if (seat.is_bot) {
+      // Table guests still fill the pot so winners earn the full table stakes.
+      pot += room.coin_cost;
+      continue;
+    }
     await sql("update players set coins = coins - $2 where id = $1", [seat.player_id, room.coin_cost]);
     pot += room.coin_cost;
   }
@@ -308,6 +379,8 @@ async function startGame(room: RoomRow, seats: SeatRow[]) {
     pool: deck,
     turn: 0,
     turnEndsAt: Date.now() + 75_000,
+    botReadyAt: null,
+    botCueSent: false,
     passes: 0,
     winnerId: null,
     finished: false,
@@ -315,6 +388,7 @@ async function startGame(room: RoomRow, seats: SeatRow[]) {
     result: null,
     lastEvent: "deal",
   };
+  armBotThink(state);
   await saveRoom(room, state, "playing");
 }
 
@@ -397,6 +471,7 @@ export async function viewFor(player: PlayerRow) {
       version: fresh.version,
       turnPlayerId: state ? state.seats[state.turn]?.playerId ?? null : null,
       turnEndsAt: state?.turnEndsAt ?? null,
+      botReadyAt: state?.botReadyAt ?? null,
       poolCount: state?.pool.length ?? 0,
       board: state?.board ?? [],
       hand: meSeat?.hand ?? [],
@@ -547,17 +622,18 @@ export async function playTiles(player: PlayerRow, boardIds: string[][], handIds
   if (!Array.isArray(boardIds) || !Array.isArray(handIds)) throw new Error("Invalid move.");
   if (boardIds.length > 40 || handIds.length > 40) throw new Error("Invalid move.");
   const { seat, board, hand } = resolveBoard(state, boardIds, handIds, player.id);
+  const arranged = arrangeBoard(board);
   const check = validatePlay({
     previousBoard: state.board,
     previousHand: seat.hand,
-    nextBoard: board,
+    nextBoard: arranged,
     nextHand: hand,
     alreadyMelded: seat.melded,
   });
   if (!check.ok) throw new Error(check.error);
   seat.hand = hand;
   seat.melded = check.melded;
-  state.board = board;
+  state.board = arranged;
   state.passes = 0;
   state.lastEvent = "play";
   const seats = await seatsOf(fresh.id);
@@ -612,7 +688,7 @@ export async function inviteFriend(player: PlayerRow, friendId: string) {
   ]);
 }
 
-export async function quickPlay(player: PlayerRow) {
+export async function quickPlay(player: PlayerRow, body: Record<string, unknown> = {}) {
   const open = await sql<RoomRow & { seated: number }>(
     `select r.*, (select count(*) from room_seats s where s.room_id = r.id) as seated
      from rooms r where r.status = 'waiting' order by r.coin_cost asc, r.updated_at asc limit 20`,
@@ -622,5 +698,6 @@ export async function quickPlay(player: PlayerRow) {
     await joinRoom(player, fit.id);
     return;
   }
-  await createRoom(player, { maxPlayers: 4, coinCost: 20, name: `${player.display_name}'s table` });
+  const fallback = typeof body.name === "string" && body.name.trim() ? body.name : `${player.display_name}'s table`;
+  await createRoom(player, { maxPlayers: 4, coinCost: 20, name: fallback });
 }

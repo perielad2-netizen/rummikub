@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Tile Club",
-  description: "A social tile game with rooms, friends, and coins.",
+  description: "משחק אריחים חברתי עם חדרים, חברים ומטבעות.",
   manifest: "/manifest.webmanifest",
   applicationName: "Tile Club",
   appleWebApp: {
@@ -27,7 +27,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="he" dir="rtl">
       <body>{children}</body>
     </html>
   );

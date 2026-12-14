@@ -92,7 +92,7 @@ export async function POST(request: Request) {
         else if (type === "leaveRoom") await leaveRoom(fresh);
         else if (type === "startRoom") await startRoom(fresh);
         else if (type === "addBot") await addBot(fresh);
-        else if (type === "quickPlay") await quickPlay(fresh);
+        else if (type === "quickPlay") await quickPlay(fresh, body);
         else if (type === "play") await playTiles(fresh, body.board as string[][], body.hand as string[]);
         else if (type === "draw") await drawTile(fresh);
         else if (type === "chat") await sendChat(fresh, String(body.kind ?? "text"), String(body.body ?? ""));

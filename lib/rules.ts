@@ -91,6 +91,51 @@ export function isValidSet(tiles: Tile[]): boolean {
   return setScore(tiles) !== null;
 }
 
+function arrangeRunAscending(tiles: Tile[]): Tile[] {
+  const jokers = tiles.filter((t) => t.joker);
+  const plain = tiles.filter((t) => !t.joker).sort((a, b) => a.value - b.value);
+  if (plain.length === 0) return [...tiles];
+  const n = tiles.length;
+  const min = plain[0].value;
+  const max = plain[plain.length - 1].value;
+  for (let start = Math.max(1, max - n + 1); start <= min; start++) {
+    const end = start + n - 1;
+    if (end > 13) continue;
+    const needed = new Set(Array.from({ length: n }, (_, i) => start + i));
+    if (!plain.every((t) => needed.has(t.value))) continue;
+    const used = new Set<string>();
+    const out: Tile[] = [];
+    let ji = 0;
+    for (let value = start; value <= end; value++) {
+      const tile = plain.find((t) => t.value === value && !used.has(t.id));
+      if (tile) {
+        used.add(tile.id);
+        out.push(tile);
+      } else if (ji < jokers.length) {
+        out.push(jokers[ji++]);
+      } else {
+        break;
+      }
+    }
+    if (out.length === n && ji === jokers.length) return out;
+  }
+  return [...plain, ...jokers];
+}
+
+/** Put runs in ascending order (354 → 345, 321 → 123). Groups stay as groups. */
+export function arrangeSet(tiles: Tile[]): Tile[] {
+  if (tiles.length < 2) return [...tiles];
+  if (groupValue(tiles) !== null) return [...tiles];
+  if (runValues(tiles)) return arrangeRunAscending(tiles);
+  if (!sameColor(tiles)) return [...tiles];
+  const candidate = arrangeRunAscending(tiles);
+  return isValidSet(candidate) ? candidate : [...tiles];
+}
+
+export function arrangeBoard(board: Tile[][]): Tile[][] {
+  return board.map((set) => arrangeSet(set));
+}
+
 export function boardValid(board: Tile[][]): boolean {
   return board.every((set) => set.length >= 3 && isValidSet(set));
 }
@@ -208,18 +253,37 @@ export function findSets(hand: Tile[]): Tile[][] {
   return found;
 }
 
+function shuffleInPlace<T>(items: T[]) {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
 export function chooseBotPlay(hand: Tile[], board: Tile[][], melded: boolean): { board: Tile[][]; hand: Tile[] } | null {
+  // Sometimes a human-like miss: hold a playable hand and draw instead.
+  if (melded && hand.length > 4 && Math.random() < 0.12) return null;
+
   const candidates = findSets(hand);
+  const ranked = [...candidates].sort((a, b) => (setScore(b) ?? 0) - (setScore(a) ?? 0));
+  // Mix the top options so bots do not always dump the same best set first.
+  const top = ranked.slice(0, Math.min(4, ranked.length));
+  shuffleInPlace(top);
+  const rest = ranked.slice(top.length);
+  const ordered = [...top, ...rest];
+
   const used = new Set<string>();
   const chosen: Tile[][] = [];
   let score = 0;
-  for (const set of candidates.sort((a, b) => (setScore(b) ?? 0) - (setScore(a) ?? 0))) {
+  const maxSets = melded ? (Math.random() < 0.55 ? 1 : Math.random() < 0.8 ? 2 : 3) : 4;
+  for (const set of ordered) {
+    if (chosen.length >= maxSets) break;
     if (set.some((t) => used.has(t.id))) continue;
     chosen.push(set);
     set.forEach((t) => used.add(t.id));
     score += setScore(set) ?? 0;
-    if (melded) break;
-    if (score >= 30) break;
+    if (!melded && score >= 30 && (chosen.length >= 1 || Math.random() < 0.7)) break;
   }
 
   if (!melded) {
@@ -249,13 +313,20 @@ export function chooseBotPlay(hand: Tile[], board: Tile[][], melded: boolean): {
     if (check.ok) return { board: nextBoard, hand: nextHand };
   }
 
-  for (const tile of hand) {
-    for (let i = 0; i < board.length; i++) {
+  const tiles = shuffleInPlace([...hand]);
+  const boardOrder = shuffleInPlace(board.map((_, i) => i));
+  for (const tile of tiles) {
+    for (const i of boardOrder) {
       const grown = [...board[i], tile];
-      if (!isValidSet(grown)) {
-        const front = [tile, ...board[i]];
-        if (!isValidSet(front)) continue;
-        const nextBoard = board.map((s, idx) => (idx === i ? front : [...s]));
+      const front = [tile, ...board[i]];
+      const options = shuffleInPlace(
+        [
+          isValidSet(grown) ? grown : null,
+          isValidSet(front) ? front : null,
+        ].filter(Boolean) as Tile[][],
+      );
+      for (const nextSet of options) {
+        const nextBoard = board.map((s, idx) => (idx === i ? nextSet : [...s]));
         const nextHand = hand.filter((t) => t.id !== tile.id);
         const check = validatePlay({
           previousBoard: board,
@@ -265,18 +336,7 @@ export function chooseBotPlay(hand: Tile[], board: Tile[][], melded: boolean): {
           alreadyMelded: true,
         });
         if (check.ok) return { board: nextBoard, hand: nextHand };
-        continue;
       }
-      const nextBoard = board.map((s, idx) => (idx === i ? grown : [...s]));
-      const nextHand = hand.filter((t) => t.id !== tile.id);
-      const check = validatePlay({
-        previousBoard: board,
-        previousHand: hand,
-        nextBoard,
-        nextHand,
-        alreadyMelded: true,
-      });
-      if (check.ok) return { board: nextBoard, hand: nextHand };
     }
   }
   return null;

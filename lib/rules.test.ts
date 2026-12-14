@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isValidSet, payouts, setScore, validatePlay, type Tile } from "./rules.ts";
+import { arrangeSet, isValidSet, payouts, setScore, validatePlay, type Tile } from "./rules.ts";
 
 const t = (id: string, color: Tile["color"], value: number, joker = false): Tile => ({
   id,
@@ -43,4 +43,19 @@ test("prize split", () => {
   assert.deepEqual(payouts(4, 80), [60, 20, 0, 0]);
   assert.deepEqual(payouts(3, 60), [54, 6, 0]);
   assert.deepEqual(payouts(2, 40), [40, 0]);
+});
+
+test("arrange runs ascending", () => {
+  const messy = [t("a", "red", 3), t("b", "red", 5), t("c", "red", 4)];
+  assert.deepEqual(
+    arrangeSet(messy).map((tile) => tile.value),
+    [3, 4, 5],
+  );
+  const down = [t("d", "blue", 8), t("e", "blue", 6), t("f", "blue", 7)];
+  assert.deepEqual(
+    arrangeSet(down).map((tile) => tile.value),
+    [6, 7, 8],
+  );
+  const group = [t("g", "red", 7), t("h", "blue", 7), t("i", "ink", 7)];
+  assert.equal(arrangeSet(group).every((tile) => tile.value === 7), true);
 });
