@@ -682,7 +682,7 @@ export async function inviteFriend(player: PlayerRow, friendId: string) {
   ]);
 }
 
-export async function quickPlay(player: PlayerRow) {
+export async function quickPlay(player: PlayerRow, body: Record<string, unknown> = {}) {
   const open = await sql<RoomRow & { seated: number }>(
     `select r.*, (select count(*) from room_seats s where s.room_id = r.id) as seated
      from rooms r where r.status = 'waiting' order by r.coin_cost asc, r.updated_at asc limit 20`,
@@ -692,5 +692,6 @@ export async function quickPlay(player: PlayerRow) {
     await joinRoom(player, fit.id);
     return;
   }
-  await createRoom(player, { maxPlayers: 4, coinCost: 20, name: `${player.display_name}'s table` });
+  const fallback = typeof body.name === "string" && body.name.trim() ? body.name : `${player.display_name}'s table`;
+  await createRoom(player, { maxPlayers: 4, coinCost: 20, name: fallback });
 }

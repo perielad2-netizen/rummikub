@@ -1,6 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  applyDocumentLang,
+  chatPhrases,
+  detectLang,
+  saveLang,
+  t,
+  translateChatBody,
+  translateError,
+  type Lang,
+} from "../lib/i18n";
 
 type Tile = { id: string; color: "red" | "blue" | "amber" | "ink"; value: number; joker: boolean };
 type Me = {
@@ -69,7 +79,6 @@ type Snapshot = {
 };
 
 const PRESETS = ["a0", "a1", "a2", "a3", "b0", "b1", "b2", "b3"];
-const PHRASES = ["Good luck!", "Nice meld!", "Your turn", "Well played", "One moment", "Thanks!"];
 const EMOTES = ["😀", "😂", "😍", "😮", "😢", "😡", "👏", "🔥", "🎉", "😎", "🤔", "👍"];
 
 function portrait(preset: string, image: string | null) {
@@ -166,6 +175,9 @@ function tone(kind: string, enabled: boolean) {
 }
 
 export function GameApp() {
+  const [lang, setLang] = useState<Lang>("he");
+  const langRef = useRef<Lang>("he");
+  langRef.current = lang;
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [gate, setGate] = useState(true);
   const [isPortrait, setIsPortrait] = useState(false);
@@ -232,7 +244,7 @@ export function GameApp() {
     if (data.me) setSnap(data);
     if (data.people) setPeople(data.people);
     if (data.error) {
-      setToast(data.error);
+      setToast(translateError(langRef.current, data.error));
       tone("error", soundOn);
     }
     return data;
@@ -337,7 +349,23 @@ export function GameApp() {
   }, []);
 
   useEffect(() => {
-    call().catch(() => setToast("Could not reach the table."));
+    const next = detectLang();
+    setLang(next);
+    applyDocumentLang(next);
+  }, []);
+
+  useEffect(() => {
+    applyDocumentLang(lang);
+  }, [lang]);
+
+  function setAppLang(next: Lang) {
+    setLang(next);
+    saveLang(next);
+    applyDocumentLang(next);
+  }
+
+  useEffect(() => {
+    call().catch(() => setToast(t(lang, "reachTable")));
     const poll = setInterval(() => {
       call({ type: "sync" }).catch(() => undefined);
     }, 900);
@@ -459,7 +487,7 @@ export function GameApp() {
 
     if (kind === "rack" || kind === "rack-tile") {
       if (!startedInHand) {
-        setToast("Table tiles stay on the table. Move them into another set.");
+        setToast(t(langRef.current, "tableTilesStay"));
         tone("error", soundOn);
         return;
       }
@@ -597,7 +625,7 @@ export function GameApp() {
     const tile = draftBoard.flat().find((t) => t.id === selected);
     if (!tile) return;
     if (!room.hand.some((t) => t.id === tile.id) && !draftHand.some((t) => t.id === tile.id)) {
-      setToast("Table tiles stay on the table. Move them into another set.");
+      setToast(t(langRef.current, "tableTilesStay"));
       return;
     }
     const nextHand = draftHand.some((t) => t.id === tile.id) ? draftHand : [...draftHand, tile];
@@ -659,9 +687,9 @@ export function GameApp() {
     return (
       <div className="gate">
         <img className="mark" src="/art/icon.jpg" alt="" />
-        <h1>Tile Club</h1>
-        <p>Play fullscreen in landscape, like the table is in your hands.</p>
-        <button className="btn primary" onClick={() => enterApp()}>Play fullscreen</button>
+        <h1>{t(lang, "brand")}</h1>
+        <p>{t(lang, "gateBlurb")}</p>
+        <button className="btn primary" onClick={() => enterApp()}>{t(lang, "playFullscreen")}</button>
       </div>
     );
   }
@@ -669,9 +697,9 @@ export function GameApp() {
   const rotate = phoneLike && isPortrait ? (
     <div className="rotate">
       <img className="mark" src="/art/icon.jpg" alt="" />
-      <h2>Turn your device sideways</h2>
-      <p>Tile Club plays in landscape.</p>
-      <button className="btn primary" onClick={() => enterApp()}>Lock landscape</button>
+      <h2>{t(lang, "rotateTitle")}</h2>
+      <p>{t(lang, "rotateBlurb")}</p>
+      <button className="btn primary" onClick={() => enterApp()}>{t(lang, "lockLandscape")}</button>
     </div>
   ) : null;
 
@@ -680,8 +708,8 @@ export function GameApp() {
       <div className="welcome">
         <div className="panel">
           <img className="mark" src="/art/icon.jpg" alt="" />
-          <h1>Tile Club</h1>
-          <p className="muted">Setting the table…</p>
+          <h1>{t(lang, "brand")}</h1>
+          <p className="muted">{t(lang, "settingTable")}</p>
         </div>
         {rotate}
       </div>
@@ -693,17 +721,17 @@ export function GameApp() {
       <div className="welcome">
         <div className="panel">
           <img className="mark" src="/art/icon.jpg" alt="" />
-          <h1>Welcome to Tile Club</h1>
-          <p className="muted">Choose the name friends will see. You start with 100 coins.</p>
+          <h1>{t(lang, "welcomeTitle")}</h1>
+          <p className="muted">{t(lang, "welcomeBlurb")}</p>
           <label className="field">
-            <span>Display name</span>
-            <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={18} placeholder="Your name" />
+            <span>{t(lang, "displayName")}</span>
+            <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={18} placeholder={t(lang, "yourName")} />
           </label>
           <button
             className="btn primary block"
             onClick={() => call({ type: "profile", displayName: nameDraft }).then(() => tone("start", true))}
           >
-            Enter the club
+            {t(lang, "enterClub")}
           </button>
         </div>
         {toast && <div className="toast">{toast}</div>}
@@ -721,7 +749,7 @@ export function GameApp() {
         <header className="topbar">
           <div className="brand">
             <img src="/art/icon.jpg" alt="" />
-            Tile Club
+            {t(lang, "brand")}
           </div>
           <div className="spacer" />
           <div className="coinpill">
@@ -730,12 +758,12 @@ export function GameApp() {
           </div>
           <button
             className="iconbtn"
-            aria-label={snap.me.soundOn ? "Mute sounds" : "Unmute sounds"}
+            aria-label={snap.me.soundOn ? t(lang, "muteSounds") : t(lang, "unmuteSounds")}
             onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
           >
             <Icon name={snap.me.soundOn ? "sound" : "mute"} />
           </button>
-          <button className="iconbtn" aria-label="Fullscreen" onClick={() => enterApp()}>
+          <button className="iconbtn" aria-label={t(lang, "fullscreen")} onClick={() => enterApp()}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
             </svg>
@@ -747,27 +775,27 @@ export function GameApp() {
         <main className="screen wait-fit">
           <div className="wait-bar">
             <div>
-              <div className="muted">Waiting · {room.code}</div>
+              <div className="muted">{t(lang, "waiting")} · {room.code}</div>
               <strong className="wait-title">{room.name}</strong>
             </div>
             <div className="chips">
               <span className="chip">{room.seats.length}/{room.maxPlayers}</span>
-              <span className="chip">{room.coinCost} coins</span>
+              <span className="chip">{room.coinCost} {t(lang, "coinsWord")}</span>
             </div>
           </div>
           <div className="seats seats-row">
             {Array.from({ length: room.maxPlayers }).map((_, i) => {
               const seat = room.seats.find((s) => s.seat === i);
-              if (!seat) return <div className="seat empty" key={i}>Open</div>;
+              if (!seat) return <div className="seat empty" key={i}>{t(lang, "openSeat")}</div>;
               const bubble = bubbles.get(seat.playerId);
               return (
                 <div className="seat" key={seat.playerId}>
                   <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
                   <div className="seat-copy">
                     <strong>{seat.name}</strong>
-                    <div className="muted">{seat.playerId === room.hostId ? "Host" : "Ready"}</div>
+                    <div className="muted">{seat.playerId === room.hostId ? t(lang, "host") : t(lang, "ready")}</div>
                   </div>
-                  {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
+                  {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{translateChatBody(lang, bubble.body)}</div>}
                 </div>
               );
             })}
@@ -775,25 +803,25 @@ export function GameApp() {
           <div className="wait-actions">
             {room.hostId === snap.me.id && (
               <>
-                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>Start</button>
-                <button className="btn" onClick={() => call({ type: "addBot" })}>Add guest</button>
+                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>{t(lang, "start")}</button>
+                <button className="btn" onClick={() => call({ type: "addBot" })}>{t(lang, "addGuest")}</button>
               </>
             )}
-            <button className="btn" onClick={() => setChatOpen((v) => !v)}>Chat</button>
+            <button className="btn" onClick={() => setChatOpen((v) => !v)}>{t(lang, "chat")}</button>
             {room.hostId === snap.me.id && snap.social.friends.length > 0 && (
-              <button className="btn" onClick={() => setMenuOpen(true)}>Invite</button>
+              <button className="btn" onClick={() => setMenuOpen(true)}>{t(lang, "invite")}</button>
             )}
-            <button className="btn coral" onClick={() => call({ type: "leaveRoom" })}>Leave</button>
+            <button className="btn coral" onClick={() => call({ type: "leaveRoom" })}>{t(lang, "leave")}</button>
           </div>
-          <p className="hint compact">Guests fill empty seats after a short wait. Coins are taken when the game starts.</p>
+          <p className="hint compact">{t(lang, "waitHint")}</p>
           {chatOpen && (
             <div className="drawer" onClick={() => setChatOpen(false)}>
               <div className="drawer-panel" ref={chatRef} onClick={(e) => e.stopPropagation()}>
                 <div className="drawer-head">
-                  <strong>Chat</strong>
-                  <button className="btn small" onClick={() => setChatOpen(false)}>Close</button>
+                  <strong>{t(lang, "chat")}</strong>
+                  <button className="btn small" onClick={() => setChatOpen(false)}>{t(lang, "close")}</button>
                 </div>
-                <ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} />
+                <ChatPanel lang={lang} customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} />
               </div>
             </div>
           )}
@@ -801,14 +829,14 @@ export function GameApp() {
             <div className="drawer" onClick={() => setMenuOpen(false)}>
               <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
                 <div className="drawer-head">
-                  <strong>Invite friends</strong>
-                  <button className="btn small" onClick={() => setMenuOpen(false)}>Close</button>
+                  <strong>{t(lang, "inviteFriends")}</strong>
+                  <button className="btn small" onClick={() => setMenuOpen(false)}>{t(lang, "close")}</button>
                 </div>
                 {snap.social.friends.map((friend) => (
                   <div className="person" key={friend.id}>
                     <img className="avatar sm" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
                     <div className="grow"><strong>{friend.displayName}</strong></div>
-                    <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>Invite</button>
+                    <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>{t(lang, "invite")}</button>
                   </div>
                 ))}
               </div>
@@ -829,12 +857,12 @@ export function GameApp() {
               room.botReadyAt > now;
             const turnLabel =
               room.status !== "playing"
-                ? "Game over"
+                ? t(lang, "gameOver")
                 : myTurn
-                  ? "Your turn"
+                  ? t(lang, "yourTurn")
                   : thinking
-                    ? `${turnSeat?.name ?? "Player"} is thinking…`
-                    : `${turnSeat?.name ?? "Player"} is playing`;
+                    ? t(lang, "isThinking", { name: turnSeat?.name ?? t(lang, "player") })
+                    : t(lang, "isPlaying", { name: turnSeat?.name ?? t(lang, "player") });
             return (
               <>
                 <div className="board-top">
@@ -844,9 +872,9 @@ export function GameApp() {
                       const mine = seat.playerId === snap.me.id;
                       return (
                         <div className={`opp ${room.turnPlayerId === seat.playerId ? "turn" : ""} ${thinking && room.turnPlayerId === seat.playerId ? "thinking" : ""}`} key={seat.playerId}>
-                          {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
+                          {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{translateChatBody(lang, bubble.body)}</div>}
                           <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                          <b>{mine ? "You" : seat.name}</b>
+                          <b>{mine ? t(lang, "you") : seat.name}</b>
                           <div className="muted">{mine ? hand.length : seat.tileCount}</div>
                         </div>
                       );
@@ -854,8 +882,8 @@ export function GameApp() {
                   </div>
                   <div className="board-meta">
                     <span className={`turn-pill ${myTurn ? "mine" : ""}`}>{turnLabel}</span>
-                    <span className="meta-chip">Pool {room.poolCount}</span>
-                    <span className="meta-chip">Pot {room.pot}</span>
+                    <span className="meta-chip">{t(lang, "pool")} {room.poolCount}</span>
+                    <span className="meta-chip">{t(lang, "pot")} {room.pot}</span>
                     {room.turnEndsAt && room.status === "playing" && (
                       <span className="meta-chip timer">{Math.max(0, Math.ceil((room.turnEndsAt - now) / 1000))}s</span>
                     )}
@@ -873,7 +901,7 @@ export function GameApp() {
                   <div className="felt-edge" aria-hidden="true" />
                   {board.length === 0 && (
                     <div className="felt-empty" data-drop="felt">
-                      {myTurn ? "Drag tiles onto the felt to build a set" : "Waiting for the table…"}
+                      {myTurn ? t(lang, "dragTiles") : t(lang, "waitingTable")}
                     </div>
                   )}
                   {board.map((set, index) => (
@@ -919,10 +947,10 @@ export function GameApp() {
                     </div>
                   </div>
                   <div className="board-toolbar">
-                    <button className="tool-btn" onClick={() => sortHand("numbers")} title="Sort by color for runs">
+                    <button className="tool-btn" onClick={() => sortHand("numbers")} title={t(lang, "sortNumbers")}>
                       <span className="sort-123" aria-hidden="true">123</span>
                     </button>
-                    <button className="tool-btn" onClick={() => sortHand("colors")} title="Sort by number for groups">
+                    <button className="tool-btn" onClick={() => sortHand("colors")} title={t(lang, "sortColors")}>
                       <span className="sort-swatches" aria-hidden="true">
                         <i className="sw red" />
                         <i className="sw blue" />
@@ -930,11 +958,11 @@ export function GameApp() {
                         <i className="sw ink" />
                       </span>
                     </button>
-                    <button className="tool-btn" onClick={resetTurn} title="Undo">Undo</button>
-                    <button className="tool-btn" onClick={() => call({ type: "draw" })} disabled={!myTurn}>Draw</button>
-                    <button className="tool-btn primary" onClick={commit} disabled={!myTurn}>Play</button>
-                    <button className="tool-btn" onClick={() => { setChatOpen(true); setMenuOpen(false); }}>Emotes</button>
-                    <button className="tool-btn" onClick={() => { setMenuOpen(true); setChatOpen(false); }}>Menu</button>
+                    <button className="tool-btn" onClick={resetTurn} title={t(lang, "undo")}>{t(lang, "undo")}</button>
+                    <button className="tool-btn" onClick={() => call({ type: "draw" })} disabled={!myTurn}>{t(lang, "draw")}</button>
+                    <button className="tool-btn primary" onClick={commit} disabled={!myTurn}>{t(lang, "play")}</button>
+                    <button className="tool-btn" onClick={() => { setChatOpen(true); setMenuOpen(false); }}>{t(lang, "emotes")}</button>
+                    <button className="tool-btn" onClick={() => { setMenuOpen(true); setChatOpen(false); }}>{t(lang, "menu")}</button>
                   </div>
                 </div>
               </>
@@ -945,10 +973,10 @@ export function GameApp() {
             <div className="drawer" onClick={() => setChatOpen(false)}>
               <div className="drawer-panel" ref={chatRef} onClick={(e) => e.stopPropagation()}>
                 <div className="drawer-head">
-                  <strong>Emotes & chat</strong>
-                  <button className="btn small" onClick={() => setChatOpen(false)}>Close</button>
+                  <strong>{t(lang, "emotesChat")}</strong>
+                  <button className="btn small" onClick={() => setChatOpen(false)}>{t(lang, "close")}</button>
                 </div>
-                <ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} />
+                <ChatPanel lang={lang} customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} />
               </div>
             </div>
           )}
@@ -958,37 +986,42 @@ export function GameApp() {
               <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
                 <div className="drawer-head">
                   <strong>{room.name}</strong>
-                  <button className="btn small" onClick={() => setMenuOpen(false)}>Close</button>
+                  <button className="btn small" onClick={() => setMenuOpen(false)}>{t(lang, "close")}</button>
                 </div>
-                <p className="muted">Code {room.code} · Pot {room.pot} coins</p>
+                <p className="muted">{t(lang, "codePot", { code: room.code, pot: room.pot })}</p>
                 <div className="menu-list">
                   {room.seats.map((seat) => (
                     <div className="person" key={seat.playerId}>
                       <img className="avatar sm" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
                       <div className="grow">
-                        <strong>{seat.playerId === snap.me.id ? "You" : seat.name}</strong>
-                        <div className="muted">{seat.melded ? "Melded" : "Not melded yet"} · {seat.playerId === snap.me.id ? hand.length : seat.tileCount} tiles</div>
+                        <strong>{seat.playerId === snap.me.id ? t(lang, "you") : seat.name}</strong>
+                        <div className="muted">{seat.melded ? t(lang, "melded") : t(lang, "notMelded")} · {t(lang, "tilesCount", { count: seat.playerId === snap.me.id ? hand.length : seat.tileCount })}</div>
                       </div>
                     </div>
                   ))}
                 </div>
                 <div className="actions stack">
                   <button className="btn" onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}>
-                    Sounds {snap.me.soundOn ? "on" : "off"}
+                    {snap.me.soundOn ? t(lang, "soundsOn") : t(lang, "soundsOff")}
                   </button>
-                  <button className="btn" onClick={() => enterApp()}>Fullscreen</button>
-                  <button className="btn" onClick={() => { setMenuOpen(false); setRulesOpen(true); }}>Rules</button>
-                  <button className="btn" onClick={placeNewSet} disabled={!selected}>New set from selection</button>
-                  <button className="btn" onClick={returnSelected} disabled={!selected}>Return selection</button>
+                  <div className="lang-row">
+                    <span className="muted">{t(lang, "language")}</span>
+                    <button className={`btn small ${lang === "he" ? "primary" : ""}`} onClick={() => setAppLang("he")}>{t(lang, "hebrew")}</button>
+                    <button className={`btn small ${lang === "en" ? "primary" : ""}`} onClick={() => setAppLang("en")}>{t(lang, "english")}</button>
+                  </div>
+                  <button className="btn" onClick={() => enterApp()}>{t(lang, "fullscreen")}</button>
+                  <button className="btn" onClick={() => { setMenuOpen(false); setRulesOpen(true); }}>{t(lang, "rules")}</button>
+                  <button className="btn" onClick={placeNewSet} disabled={!selected}>{t(lang, "newSet")}</button>
+                  <button className="btn" onClick={returnSelected} disabled={!selected}>{t(lang, "returnSelection")}</button>
                   <button
                     className="btn coral"
                     onClick={() => {
-                      if (room.status === "playing" && !window.confirm("Leave this game? Your entry stays in the pot.")) return;
+                      if (room.status === "playing" && !window.confirm(t(lang, "leaveConfirm"))) return;
                       setMenuOpen(false);
                       call({ type: "leaveRoom" });
                     }}
                   >
-                    Leave table
+                    {t(lang, "leaveTable")}
                   </button>
                 </div>
               </div>
@@ -1003,47 +1036,47 @@ export function GameApp() {
             <>
               <div className="hero">
                 <div className="hero-card">
-                  <h1>Pull up a chair</h1>
-                  <p>Open a table, sit with friends, and play the tiles. A default seat costs 20 coins.</p>
+                  <h1>{t(lang, "pullUpChair")}</h1>
+                  <p>{t(lang, "lobbyBlurb")}</p>
                   <div className="row" style={{ marginTop: 14 }}>
-                    <button className="btn primary" onClick={() => call({ type: "quickPlay" })}>Quick play</button>
-                    <button className="btn" onClick={() => setCreateOpen(true)}>Create room</button>
+                    <button className="btn primary" onClick={() => call({ type: "quickPlay", name: t(lang, "defaultTableName", { name: snap.me.displayName }) })}>{t(lang, "quickPlay")}</button>
+                    <button className="btn" onClick={() => setCreateOpen(true)}>{t(lang, "createRoom")}</button>
                   </div>
                 </div>
                 <div className="card">
                   <strong>{snap.me.displayName}</strong>
-                  <p className="muted">{snap.me.wins} wins · {snap.me.gamesPlayed} games</p>
-                  <button className="btn small" onClick={() => setRulesOpen(true)}>How to play</button>
+                  <p className="muted">{t(lang, "winsGames", { wins: snap.me.wins, games: snap.me.gamesPlayed })}</p>
+                  <button className="btn small" onClick={() => setRulesOpen(true)}>{t(lang, "howToPlay")}</button>
                 </div>
               </div>
               {snap.lobby.invites.length > 0 && (
                 <>
-                  <div className="section-title"><h2>Invites</h2></div>
+                  <div className="section-title"><h2>{t(lang, "invites")}</h2></div>
                   {snap.lobby.invites.map((invite) => (
                     <div className="card room" key={invite.id}>
                       <div>
-                        <strong>{invite.from_name} invited you</strong>
-                        <div className="muted">{invite.name} · {invite.coin_cost} coins</div>
+                        <strong>{t(lang, "invitedYou", { name: invite.from_name })}</strong>
+                        <div className="muted">{invite.name} · {invite.coin_cost} {t(lang, "coinsWord")}</div>
                       </div>
-                      <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: invite.room_id })}>Join</button>
+                      <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: invite.room_id })}>{t(lang, "join")}</button>
                     </div>
                   ))}
                 </>
               )}
-              <div className="section-title"><h2>Waiting rooms</h2><span className="muted">{snap.lobby.rooms.length} open</span></div>
-              {snap.lobby.rooms.length === 0 && <div className="card muted">No tables are waiting. Create one and friends can join.</div>}
+              <div className="section-title"><h2>{t(lang, "waitingRooms")}</h2><span className="muted">{t(lang, "openCount", { count: snap.lobby.rooms.length })}</span></div>
+              {snap.lobby.rooms.length === 0 && <div className="card muted">{t(lang, "noTablesWaiting")}</div>}
               <div className="lobby-grid">
                 {snap.lobby.rooms.map((item) => (
                   <div className="card room" key={item.id}>
                     <div>
                       <strong>{item.name}</strong>
-                      <div className="muted">Hosted by {item.hostName} · {item.code}</div>
+                      <div className="muted">{t(lang, "hostedBy", { name: item.hostName, code: item.code })}</div>
                       <div className="chips">
                         <span className="chip">{item.seated}/{item.maxPlayers}</span>
-                        <span className="chip">{item.coinCost} coins</span>
+                        <span className="chip">{item.coinCost} {t(lang, "coinsWord")}</span>
                       </div>
                     </div>
-                    <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })} disabled={item.seated >= item.maxPlayers}>Join</button>
+                    <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })} disabled={item.seated >= item.maxPlayers}>{t(lang, "join")}</button>
                   </div>
                 ))}
               </div>
@@ -1052,89 +1085,89 @@ export function GameApp() {
 
           {tab === "rooms" && (
             <>
-              <div className="section-title"><h2>Rooms</h2></div>
+              <div className="section-title"><h2>{t(lang, "rooms")}</h2></div>
               <div className="card">
                 <label className="field">
-                  <span>Join with a code</span>
+                  <span>{t(lang, "joinWithCode")}</span>
                   <input value={codeDraft} onChange={(e) => setCodeDraft(e.target.value.toUpperCase())} maxLength={6} placeholder="ABC123" />
                 </label>
-                <button className="btn primary" onClick={() => call({ type: "joinCode", code: codeDraft })}>Join table</button>
+                <button className="btn primary" onClick={() => call({ type: "joinCode", code: codeDraft })}>{t(lang, "joinTable")}</button>
               </div>
-              <div className="section-title"><h2>Waiting rooms</h2></div>
+              <div className="section-title"><h2>{t(lang, "waitingRooms")}</h2></div>
               {snap.lobby.rooms.map((item) => (
                 <div className="card room" key={item.id}>
                   <div>
                     <strong>{item.name}</strong>
-                    <div className="muted">{item.seated}/{item.maxPlayers} · {item.coinCost} coins · {item.code}</div>
+                    <div className="muted">{item.seated}/{item.maxPlayers} · {item.coinCost} {t(lang, "coinsWord")} · {item.code}</div>
                   </div>
-                  <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })}>Join</button>
+                  <button className="btn small primary" onClick={() => call({ type: "joinRoom", roomId: item.id })}>{t(lang, "join")}</button>
                 </div>
               ))}
-              <button className="btn block" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>Create room</button>
+              <button className="btn block" style={{ marginTop: 12 }} onClick={() => setCreateOpen(true)}>{t(lang, "createRoom")}</button>
             </>
           )}
 
           {tab === "friends" && (
             <>
-              <div className="section-title"><h2>Friends</h2></div>
+              <div className="section-title"><h2>{t(lang, "friends")}</h2></div>
               <div className="card">
                 <label className="field">
-                  <span>Find a player</span>
-                  <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name" />
+                  <span>{t(lang, "findPlayer")}</span>
+                  <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t(lang, "namePlaceholder")} />
                 </label>
-                <button className="btn" onClick={() => call({ type: "search", query })}>Search</button>
+                <button className="btn" onClick={() => call({ type: "search", query })}>{t(lang, "search")}</button>
                 {(people ?? []).map((person) => (
                   <div className="person" key={person.id}>
                     <img className="avatar sm" src={portrait(person.avatarPreset, person.avatarImage)} alt="" />
                     <div className="grow"><strong>{person.displayName}</strong></div>
-                    <button className="btn small" onClick={() => call({ type: "friendRequest", playerId: person.id })}>Add</button>
+                    <button className="btn small" onClick={() => call({ type: "friendRequest", playerId: person.id })}>{t(lang, "add")}</button>
                   </div>
                 ))}
               </div>
-              {snap.social.incoming.length > 0 && <div className="section-title"><h2>Requests</h2></div>}
+              {snap.social.incoming.length > 0 && <div className="section-title"><h2>{t(lang, "requests")}</h2></div>}
               {snap.social.incoming.map((req) => (
                 <div className="person" key={req.id}>
                   <img className="avatar sm" src={portrait(req.avatarPreset, req.avatarImage)} alt="" />
                   <div className="grow"><strong>{req.displayName}</strong></div>
-                  <button className="btn small primary" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: true })}>Accept</button>
-                  <button className="btn small" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: false })}>Decline</button>
+                  <button className="btn small primary" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: true })}>{t(lang, "accept")}</button>
+                  <button className="btn small" onClick={() => call({ type: "friendRespond", requestId: req.id, accept: false })}>{t(lang, "decline")}</button>
                 </div>
               ))}
-              <div className="section-title"><h2>Your friends</h2></div>
-              {snap.social.friends.length === 0 && <div className="card muted">No friends yet. Search by name to send a request.</div>}
+              <div className="section-title"><h2>{t(lang, "yourFriends")}</h2></div>
+              {snap.social.friends.length === 0 && <div className="card muted">{t(lang, "noFriends")}</div>}
               {snap.social.friends.map((friend) => (
                 <div className="person" key={friend.id}>
                   <img className="avatar" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
                   <div className="grow">
                     <strong>{friend.displayName}</strong>
-                    <div className="muted">{friend.coins} coins</div>
+                    <div className="muted">{friend.coins} {t(lang, "coinsWord")}</div>
                   </div>
-                  <button className="btn small" onClick={() => call({ type: "friendRemove", playerId: friend.id })}>Remove</button>
+                  <button className="btn small" onClick={() => call({ type: "friendRemove", playerId: friend.id })}>{t(lang, "remove")}</button>
                 </div>
               ))}
               {snap.social.outgoing.map((req) => (
-                <div className="muted" key={req.id}>Waiting for {req.displayName}</div>
+                <div className="muted" key={req.id}>{t(lang, "waitingFor", { name: req.displayName })}</div>
               ))}
             </>
           )}
 
           {tab === "me" && (
             <>
-              <div className="section-title"><h2>Profile</h2></div>
+              <div className="section-title"><h2>{t(lang, "profile")}</h2></div>
               <div className="card" style={{ display: "grid", justifyItems: "center", gap: 10 }}>
                 <img className="avatar lg" src={portrait(snap.me.avatarPreset, snap.me.avatarImage)} alt="" />
                 <strong>{snap.me.displayName}</strong>
-                <div className="muted">{snap.me.coins} coins · {snap.me.wins} wins</div>
+                <div className="muted">{t(lang, "coinsWins", { coins: snap.me.coins, wins: snap.me.wins })}</div>
                 <label className="btn small">
-                  Add a photo
+                  {t(lang, "addPhoto")}
                   <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onPhoto(e.target.files?.[0])} />
                 </label>
               </div>
               <label className="field">
-                <span>Display name</span>
+                <span>{t(lang, "displayName")}</span>
                 <input defaultValue={snap.me.displayName} maxLength={18} onBlur={(e) => call({ type: "profile", displayName: e.target.value })} />
               </label>
-              <div className="section-title"><h2>Portraits</h2></div>
+              <div className="section-title"><h2>{t(lang, "portraits")}</h2></div>
               <div className="portraits">
                 {PRESETS.map((preset) => (
                   <button key={preset} aria-label={`Portrait ${preset}`} className={!snap.me.avatarImage && snap.me.avatarPreset === preset ? "on" : ""} onClick={() => call({ type: "profile", avatarPreset: preset })}>
@@ -1142,11 +1175,18 @@ export function GameApp() {
                   </button>
                 ))}
               </div>
-              <div className="section-title"><h2>Settings</h2></div>
+              <div className="section-title"><h2>{t(lang, "settings")}</h2></div>
               <button className="btn" onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}>
-                Sounds {snap.me.soundOn ? "on" : "off"}
+                {snap.me.soundOn ? t(lang, "soundsOn") : t(lang, "soundsOff")}
               </button>
-              <p className="hint">Signed-in players keep this profile. On this preview, the table remembers this browser.</p>
+              <div className="lang-picker">
+                <span className="muted">{t(lang, "language")}</span>
+                <div className="row">
+                  <button className={`btn ${lang === "he" ? "primary" : ""}`} onClick={() => setAppLang("he")}>{t(lang, "hebrew")}</button>
+                  <button className={`btn ${lang === "en" ? "primary" : ""}`} onClick={() => setAppLang("en")}>{t(lang, "english")}</button>
+                </div>
+              </div>
+              <p className="hint">{t(lang, "profileHint")}</p>
             </>
           )}
         </main>
@@ -1155,10 +1195,10 @@ export function GameApp() {
       {!room && (
         <nav className="nav">
           {([
-            ["play", "Play"],
-            ["rooms", "Rooms"],
-            ["friends", "Friends"],
-            ["me", "Profile"],
+            ["play", t(lang, "navPlay")],
+            ["rooms", t(lang, "navRooms")],
+            ["friends", t(lang, "navFriends")],
+            ["me", t(lang, "navMe")],
           ] as const).map(([id, label]) => (
             <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
               <Icon name={id === "me" ? "me" : id} />
@@ -1171,31 +1211,32 @@ export function GameApp() {
       {createOpen && (
         <div className="sheet" onClick={() => setCreateOpen(false)}>
           <div className="panel" onClick={(e) => e.stopPropagation()}>
-            <h2>Create room</h2>
+            <h2>{t(lang, "createRoom")}</h2>
             <label className="field">
-              <span>Table name</span>
-              <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder="Friday tiles" maxLength={24} />
+              <span>{t(lang, "tableName")}</span>
+              <input value={roomName} onChange={(e) => setRoomName(e.target.value)} placeholder={t(lang, "fridayTiles")} maxLength={24} />
             </label>
             <label className="field">
-              <span>Players</span>
+              <span>{t(lang, "players")}</span>
               <select value={maxPlayers} onChange={(e) => setMaxPlayers(Number(e.target.value))}>
-                <option value={2}>2 players</option>
-                <option value={3}>3 players</option>
-                <option value={4}>4 players</option>
+                <option value={2}>{t(lang, "playersCount", { count: 2 })}</option>
+                <option value={3}>{t(lang, "playersCount", { count: 3 })}</option>
+                <option value={4}>{t(lang, "playersCount", { count: 4 })}</option>
               </select>
             </label>
             <label className="field">
-              <span>Coins to enter</span>
+              <span>{t(lang, "coinsToEnter")}</span>
               <input type="number" min={0} max={100} value={coinCost} onChange={(e) => setCoinCost(Number(e.target.value))} />
             </label>
             <button
               className="btn primary block"
               onClick={async () => {
-                const data = await call({ type: "createRoom", name: roomName, maxPlayers, coinCost });
+                const name = roomName.trim() || t(lang, "defaultTableName", { name: snap.me.displayName });
+                const data = await call({ type: "createRoom", name, maxPlayers, coinCost });
                 if (!data.error) setCreateOpen(false);
               }}
             >
-              Open table
+              {t(lang, "openTable")}
             </button>
           </div>
         </div>
@@ -1204,12 +1245,12 @@ export function GameApp() {
       {rulesOpen && (
         <div className="sheet" onClick={() => setRulesOpen(false)}>
           <div className="panel" onClick={(e) => e.stopPropagation()}>
-            <h2>Basic rules</h2>
-            <p>Each player starts with 14 tiles. A set is a run of three or more in one color, or a group of three or four of the same number in different colors.</p>
-            <p>Your first meld must total at least 30 and uses only your own tiles. After that you may rearrange the table, as long as every set stays valid and you play at least one tile.</p>
-            <p>If you cannot play, draw a tile. Empty your rack to win. If the pool is empty and everyone passes, the lowest rack wins.</p>
-            <p>The pot is every seat's entry. Four players: winner 75%, second 25%. Three players: winner 90%, second 10%. Two players: winner takes all.</p>
-            <button className="btn primary block" onClick={() => setRulesOpen(false)}>Close</button>
+            <h2>{t(lang, "basicRules")}</h2>
+            <p>{t(lang, "rules1")}</p>
+            <p>{t(lang, "rules2")}</p>
+            <p>{t(lang, "rules3")}</p>
+            <p>{t(lang, "rules4")}</p>
+            <button className="btn primary block" onClick={() => setRulesOpen(false)}>{t(lang, "close")}</button>
           </div>
         </div>
       )}
@@ -1217,14 +1258,14 @@ export function GameApp() {
       {room?.status === "finished" && room.result && (
         <div className="result">
           <div className="panel">
-            <h2>Table results</h2>
+            <h2>{t(lang, "tableResults")}</h2>
             {room.result.map((row) => (
               <div className="place" key={row.playerId}>
                 <span>{row.place}. {row.name}</span>
-                <span>{row.coins} coins</span>
+                <span>{row.coins} {t(lang, "coinsWord")}</span>
               </div>
             ))}
-            <button className="btn primary block" onClick={() => { tone("win", soundOn); call({ type: "leaveRoom" }); }}>Back to the club</button>
+            <button className="btn primary block" onClick={() => { tone("win", soundOn); call({ type: "leaveRoom" }); }}>{t(lang, "backToClub")}</button>
           </div>
         </div>
       )}
@@ -1276,10 +1317,12 @@ function TileView({
 }
 
 function ChatPanel({
+  lang,
   customChat,
   setCustomChat,
   onSend,
 }: {
+  lang: Lang;
   customChat: string;
   setCustomChat: (value: string) => void;
   onSend: (kind: string, body: string) => void;
@@ -1292,7 +1335,7 @@ function ChatPanel({
         ))}
       </div>
       <div className="phrases">
-        {PHRASES.map((phrase) => (
+        {chatPhrases(lang).map((phrase) => (
           <button key={phrase} onClick={() => onSend("text", phrase)}>{phrase}</button>
         ))}
       </div>
@@ -1300,7 +1343,7 @@ function ChatPanel({
         <input
           value={customChat}
           maxLength={80}
-          placeholder="Write a short line"
+          placeholder={t(lang, "writeLine")}
           onChange={(e) => setCustomChat(e.target.value)}
           style={{ flex: 1, borderRadius: 12, border: "1px solid var(--line)", background: "rgba(8,28,24,0.55)", color: "inherit", padding: "10px" }}
         />
@@ -1312,7 +1355,7 @@ function ChatPanel({
             setCustomChat("");
           }}
         >
-          Send
+          {t(lang, "send")}
         </button>
       </div>
     </div>
