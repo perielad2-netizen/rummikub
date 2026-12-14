@@ -157,9 +157,28 @@ async function finishGame(room: RoomRow, state: GameState, seats: SeatRow[], rea
   await saveRoom(room, state, "finished");
 }
 
+function botThinkDelay(seat: { melded: boolean; hand: unknown[] }) {
+  const hardStart = seat.melded ? 2_400 : 3_600;
+  const span = seat.melded ? 5_200 : 7_200;
+  const pile = Math.min(2_400, seat.hand.length * 90);
+  return hardStart + pile + Math.floor(Math.random() * span);
+}
+
+function armBotThink(state: GameState) {
+  const seat = state.seats[state.turn];
+  if (seat?.bot) {
+    state.botReadyAt = Date.now() + botThinkDelay(seat);
+    state.botCueSent = false;
+  } else {
+    state.botReadyAt = null;
+    state.botCueSent = false;
+  }
+}
+
 function advance(state: GameState) {
   state.turn = (state.turn + 1) % state.seats.length;
   state.turnEndsAt = Date.now() + 75_000;
+  armBotThink(state);
 }
 
 function drawFor(state: GameState, seatIndex: number) {
@@ -188,10 +207,41 @@ async function settle(room: RoomRow, state: GameState, seats: SeatRow[]) {
   }
 }
 
+async function maybeBotReaction(room: RoomRow, playerId: string, kind: "think" | "play" | "draw") {
+  const chance = kind === "think" ? 0.34 : 0.2;
+  if (Math.random() > chance) return;
+  const lines =
+    kind === "think"
+      ? [
+          { kind: "emoji", body: "🤔" },
+          { kind: "text", body: "One moment" },
+          { kind: "text", body: "Hmm" },
+        ]
+      : kind === "draw"
+        ? [
+            { kind: "emoji", body: "😅" },
+            { kind: "text", body: "Alright…" },
+            { kind: "emoji", body: "😮" },
+          ]
+        : [
+            { kind: "text", body: "Nice meld!" },
+            { kind: "emoji", body: "👍" },
+            { kind: "emoji", body: "😎" },
+            { kind: "emoji", body: "🔥" },
+          ];
+  const pick = lines[Math.floor(Math.random() * lines.length)];
+  await sql(
+    `insert into chat_messages (id, room_id, player_id, kind, body) values ($1, $2, $3, $4, $5)`,
+    [randomUUID(), room.id, playerId, pick.kind, pick.body],
+  );
+}
+
 async function runBotsAndTimeouts(room: RoomRow) {
   if (room.status !== "playing") return;
   const state = parseState(room.state);
   if (!state || state.finished) return;
+  if (state.botReadyAt === undefined) state.botReadyAt = null;
+  if (state.botCueSent === undefined) state.botCueSent = false;
   const seats = await seatsOf(room.id);
   let guard = 0;
   while (guard++ < 8 && room.status === "playing" && !state.finished) {
@@ -206,6 +256,19 @@ async function runBotsAndTimeouts(room: RoomRow) {
       continue;
     }
     if (!current.bot) break;
+    if (!state.botReadyAt) {
+      armBotThink(state);
+      await saveRoom(room, state, "playing");
+      break;
+    }
+    if (Date.now() < state.botReadyAt) {
+      if (!state.botCueSent) {
+        state.botCueSent = true;
+        await maybeBotReaction(room, current.playerId, "think");
+        await saveRoom(room, state, "playing");
+      }
+      break;
+    }
     const choice = chooseBotPlay(current.hand, state.board, current.melded);
     if (choice) {
       current.hand = choice.hand;
@@ -213,9 +276,12 @@ async function runBotsAndTimeouts(room: RoomRow) {
       current.melded = true;
       state.passes = 0;
       state.lastEvent = "play";
+      await maybeBotReaction(room, current.playerId, "play");
     } else {
       drawFor(state, state.turn);
+      await maybeBotReaction(room, current.playerId, "draw");
     }
+    state.botReadyAt = null;
     if (current.hand.length === 0) {
       state.winnerId = current.playerId;
       await finishGame(room, state, seats, "rack");
@@ -308,6 +374,8 @@ async function startGame(room: RoomRow, seats: SeatRow[]) {
     pool: deck,
     turn: 0,
     turnEndsAt: Date.now() + 75_000,
+    botReadyAt: null,
+    botCueSent: false,
     passes: 0,
     winnerId: null,
     finished: false,
@@ -315,6 +383,7 @@ async function startGame(room: RoomRow, seats: SeatRow[]) {
     result: null,
     lastEvent: "deal",
   };
+  armBotThink(state);
   await saveRoom(room, state, "playing");
 }
 
@@ -397,6 +466,7 @@ export async function viewFor(player: PlayerRow) {
       version: fresh.version,
       turnPlayerId: state ? state.seats[state.turn]?.playerId ?? null : null,
       turnEndsAt: state?.turnEndsAt ?? null,
+      botReadyAt: state?.botReadyAt ?? null,
       poolCount: state?.pool.length ?? 0,
       board: state?.board ?? [],
       hand: meSeat?.hand ?? [],

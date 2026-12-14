@@ -35,6 +35,7 @@ type Room = {
   pot: number;
   turnPlayerId: string | null;
   turnEndsAt: number | null;
+  botReadyAt: number | null;
   poolCount: number;
   board: Tile[][];
   hand: Tile[];
@@ -88,33 +89,80 @@ function Icon({ name }: { name: string }) {
 }
 
 let audioCtx: AudioContext | null = null;
+function buzz(ctx: AudioContext, start: number, duration: number, volume: number) {
+  const sampleRate = ctx.sampleRate;
+  const count = Math.max(1, Math.floor(sampleRate * duration));
+  const buffer = ctx.createBuffer(1, count, sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < count; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / count);
+  const src = ctx.createBufferSource();
+  const filter = ctx.createBiquadFilter();
+  const gain = ctx.createGain();
+  src.buffer = buffer;
+  filter.type = "bandpass";
+  filter.frequency.value = 1800;
+  filter.Q.value = 0.7;
+  gain.gain.setValueAtTime(volume, start);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  src.connect(filter).connect(gain).connect(ctx.destination);
+  src.start(start);
+  src.stop(start + duration + 0.02);
+}
+function blip(ctx: AudioContext, freq: number, start: number, duration: number, type: OscillatorType, volume: number) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, start);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(volume, start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start + duration + 0.02);
+}
 function tone(kind: string, enabled: boolean) {
   if (!enabled || typeof window === "undefined") return;
   audioCtx ??= new AudioContext();
   const ctx = audioCtx;
   const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  const notes: Record<string, number> = { tap: 420, place: 560, draw: 300, chat: 680, win: 740, error: 180, start: 520 };
-  osc.frequency.value = notes[kind] ?? 440;
-  osc.type = kind === "win" ? "triangle" : "sine";
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + (kind === "win" ? 0.45 : 0.16));
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + 0.5);
-  if (kind === "win") {
-    const second = ctx.createOscillator();
-    const g2 = ctx.createGain();
-    second.frequency.value = 980;
-    second.type = "triangle";
-    g2.gain.setValueAtTime(0.06, now + 0.12);
-    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-    second.connect(g2).connect(ctx.destination);
-    second.start(now + 0.12);
-    second.stop(now + 0.6);
+  if (kind === "tap") {
+    buzz(ctx, now, 0.045, 0.045);
+    blip(ctx, 640, now, 0.07, "triangle", 0.04);
+    return;
   }
+  if (kind === "place") {
+    buzz(ctx, now, 0.06, 0.07);
+    blip(ctx, 420, now, 0.08, "square", 0.03);
+    blip(ctx, 680, now + 0.04, 0.1, "triangle", 0.05);
+    return;
+  }
+  if (kind === "draw") {
+    buzz(ctx, now, 0.08, 0.05);
+    blip(ctx, 260, now, 0.12, "sine", 0.05);
+    blip(ctx, 330, now + 0.07, 0.1, "sine", 0.035);
+    return;
+  }
+  if (kind === "chat") {
+    blip(ctx, 740, now, 0.08, "sine", 0.04);
+    blip(ctx, 980, now + 0.06, 0.1, "sine", 0.03);
+    return;
+  }
+  if (kind === "error") {
+    blip(ctx, 180, now, 0.16, "sawtooth", 0.045);
+    buzz(ctx, now, 0.1, 0.03);
+    return;
+  }
+  if (kind === "start") {
+    [392, 494, 587].forEach((freq, i) => blip(ctx, freq, now + i * 0.08, 0.14, "triangle", 0.05));
+    buzz(ctx, now, 0.12, 0.04);
+    return;
+  }
+  if (kind === "win") {
+    [523, 659, 784, 1046].forEach((freq, i) => blip(ctx, freq, now + i * 0.1, 0.22, "triangle", 0.055));
+    buzz(ctx, now + 0.05, 0.18, 0.035);
+    return;
+  }
+  blip(ctx, 440, now, 0.1, "sine", 0.04);
 }
 
 export function GameApp() {
@@ -135,6 +183,7 @@ export function GameApp() {
   const [coinCost, setCoinCost] = useState(20);
   const [customChat, setCustomChat] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [draftBoard, setDraftBoard] = useState<Tile[][] | null>(null);
@@ -517,16 +566,19 @@ export function GameApp() {
     setSelected(null);
   }
 
-  function sortHand(mode: "color" | "number") {
+  function sortHand(mode: "groups" | "runs") {
     if (!draftHand) return;
     const order = { red: 0, blue: 1, amber: 2, ink: 3 };
+    // Groups = same numbers together. Runs = same colors together.
+    // (The old Colors/Numbers labels were reversed for how players use the rack.)
     const next = [...draftHand].sort((a, b) => {
       if (a.joker) return 1;
       if (b.joker) return -1;
-      if (mode === "color") return order[a.color] - order[b.color] || a.value - b.value;
-      return a.value - b.value || order[a.color] - order[b.color];
+      if (mode === "groups") return a.value - b.value || order[a.color] - order[b.color];
+      return order[a.color] - order[b.color] || a.value - b.value;
     });
     setDraftHand(next);
+    tone("tap", soundOn);
   }
 
   async function commit() {
@@ -613,30 +665,32 @@ export function GameApp() {
   const waiting = room && room.status === "waiting";
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <img src="/art/icon.jpg" alt="" />
-          Tile Club
-        </div>
-        <div className="spacer" />
-        <div className="coinpill">
-          <img src="/art/coin.jpg" alt="" />
-          {snap.me.coins}
-        </div>
-        <button
-          className="iconbtn"
-          aria-label={snap.me.soundOn ? "Mute sounds" : "Unmute sounds"}
-          onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
-        >
-          <Icon name={snap.me.soundOn ? "sound" : "mute"} />
-        </button>
-        <button className="iconbtn" aria-label="Fullscreen" onClick={() => enterApp()}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
-          </svg>
-        </button>
-      </header>
+    <div className={`app ${inGame ? "playing" : ""}`}>
+      {!inGame && (
+        <header className="topbar">
+          <div className="brand">
+            <img src="/art/icon.jpg" alt="" />
+            Tile Club
+          </div>
+          <div className="spacer" />
+          <div className="coinpill">
+            <img src="/art/coin.jpg" alt="" />
+            {snap.me.coins}
+          </div>
+          <button
+            className="iconbtn"
+            aria-label={snap.me.soundOn ? "Mute sounds" : "Unmute sounds"}
+            onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}
+          >
+            <Icon name={snap.me.soundOn ? "sound" : "mute"} />
+          </button>
+          <button className="iconbtn" aria-label="Fullscreen" onClick={() => enterApp()}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
+            </svg>
+          </button>
+        </header>
+      )}
 
       {waiting && room && (
         <main className="screen">
@@ -659,7 +713,7 @@ export function GameApp() {
                   <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
                   <div>
                     <strong>{seat.name}</strong>
-                    <div className="muted">{seat.playerId === room.hostId ? "Host" : seat.bot ? "Table guest" : "Ready"}</div>
+                    <div className="muted">{seat.playerId === room.hostId ? "Host" : "Ready"}</div>
                   </div>
                   {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
                 </div>
@@ -694,123 +748,185 @@ export function GameApp() {
       )}
 
       {inGame && room && (
-        <main className="screen table-screen">
-          <div className="statusline">
-            <span>{room.name}</span>
-            <span>{room.status === "playing" ? (myTurn ? "Your turn" : `${room.seats.find((s) => s.playerId === room.turnPlayerId)?.name ?? "Player"} is playing`) : "Game over"}</span>
-            <span>Pool {room.poolCount}</span>
-            {room.turnEndsAt && room.status === "playing" && <span>{Math.max(0, Math.ceil((room.turnEndsAt - now) / 1000))}s</span>}
-          </div>
-          <div className="table-layout">
-            <div>
-              <div className="opponents">
-                {room.seats.filter((s) => s.playerId !== snap.me.id).map((seat) => {
-                  const bubble = bubbles.get(seat.playerId);
-                  return (
-                    <div className={`opp ${room.turnPlayerId === seat.playerId ? "turn" : ""}`} key={seat.playerId}>
-                      {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
-                      <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                      <b>{seat.name}</b>
-                      <div className="muted">{seat.tileCount} tiles</div>
-                    </div>
-                  );
-                })}
-                <div className={`opp ${myTurn ? "turn" : ""}`} style={{ position: "relative" }}>
-                  {bubbles.get(snap.me.id) && (
-                    <div className={`bubble ${bubbles.get(snap.me.id)?.kind === "emoji" ? "emoji" : ""}`}>{bubbles.get(snap.me.id)?.body}</div>
-                  )}
-                  <img className="avatar" src={portrait(snap.me.avatarPreset, snap.me.avatarImage)} alt="" />
-                  <b>You</b>
-                  <div className="muted">{hand.length} tiles</div>
-                </div>
-              </div>
-              <div
-                className={`felt ${dropHint === "felt" ? "over" : ""}`}
-                data-drop="felt"
-                onClick={() => {
-                  if (ignoreClick.current) return;
-                  if (selected) placeNewSet();
-                }}
-              >
-                {board.length === 0 && <div className="muted" data-drop="felt">Drag a tile here to start a set, or tap a tile and then tap the table.</div>}
-                {board.map((set, index) => (
-                  <div
-                    className={`set ${selected ? "hot" : ""} ${dropHint === `set-${index}` ? "over" : ""}`}
-                    data-drop="set"
-                    data-index={index}
-                    key={set.map((t) => t.id).join("-") || index}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (ignoreClick.current) return;
-                      if (selected) placeOnSet(index);
-                    }}
-                  >
-                    {set.map((tile) => (
-                      <TileView
-                        key={tile.id}
-                        tile={tile}
-                        selected={selected === tile.id}
-                        dragging={drag?.id === tile.id}
-                        dropKind="board"
-                        setIndex={index}
-                        onPointerDown={onTilePointerDown}
-                      />
-                    ))}
+        <main className="screen table-screen board-fit">
+          {(() => {
+            const turnSeat = room.seats.find((s) => s.playerId === room.turnPlayerId);
+            const thinking =
+              room.status === "playing" &&
+              !!turnSeat &&
+              turnSeat.playerId !== snap.me.id &&
+              !!room.botReadyAt &&
+              room.botReadyAt > now;
+            const turnLabel =
+              room.status !== "playing"
+                ? "Game over"
+                : myTurn
+                  ? "Your turn"
+                  : thinking
+                    ? `${turnSeat?.name ?? "Player"} is thinking…`
+                    : `${turnSeat?.name ?? "Player"} is playing`;
+            return (
+              <>
+                <div className="board-top">
+                  <div className="opponents">
+                    {room.seats.map((seat) => {
+                      const bubble = bubbles.get(seat.playerId);
+                      const mine = seat.playerId === snap.me.id;
+                      return (
+                        <div className={`opp ${room.turnPlayerId === seat.playerId ? "turn" : ""} ${thinking && room.turnPlayerId === seat.playerId ? "thinking" : ""}`} key={seat.playerId}>
+                          {bubble && <div className={`bubble ${bubble.kind === "emoji" ? "emoji" : ""}`}>{bubble.body}</div>}
+                          <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                          <b>{mine ? "You" : seat.name}</b>
+                          <div className="muted">{mine ? hand.length : seat.tileCount}</div>
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
-              <div className="rack-wrap" data-drop="rack">
-                <div className={`rack ${dropHint === "rack" ? "over" : ""}`} data-drop="rack">
-                  {hand.map((tile) => (
-                    <TileView
-                      key={tile.id}
-                      tile={tile}
-                      selected={selected === tile.id}
-                      dragging={drag?.id === tile.id}
-                      dropKind="rack"
-                      onPointerDown={onTilePointerDown}
-                    />
-                  ))}
+                  <div className="board-meta">
+                    <span className={`turn-pill ${myTurn ? "mine" : ""}`}>{turnLabel}</span>
+                    <span className="meta-chip">Pool {room.poolCount}</span>
+                    <span className="meta-chip">Pot {room.pot}</span>
+                    {room.turnEndsAt && room.status === "playing" && (
+                      <span className="meta-chip timer">{Math.max(0, Math.ceil((room.turnEndsAt - now) / 1000))}s</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="actions">
-                <button className="btn small" onClick={() => sortHand("color")}>Sort colors</button>
-                <button className="btn small" onClick={() => sortHand("number")}>Sort numbers</button>
-                <button className="btn small" onClick={placeNewSet} disabled={!selected}>New set</button>
-                <button className="btn small" onClick={returnSelected} disabled={!selected}>Return</button>
-                <button className="btn small" onClick={resetTurn}>Undo</button>
-                <button className="btn small" onClick={() => call({ type: "draw" })} disabled={!myTurn}>Draw</button>
-                <button className="btn primary small" onClick={commit} disabled={!myTurn}>Play</button>
-                <button className="btn small" onClick={() => setChatOpen((v) => !v)}>Emotes</button>
-                <button className="btn small" onClick={() => setRulesOpen(true)}>Rules</button>
-                <button
-                  className="btn coral small"
+
+                <div
+                  className={`felt ${dropHint === "felt" ? "over" : ""}`}
+                  data-drop="felt"
                   onClick={() => {
-                    if (room.status === "playing" && !window.confirm("Leave this game? Your entry stays in the pot.")) return;
-                    call({ type: "leaveRoom" });
+                    if (ignoreClick.current) return;
+                    if (selected) placeNewSet();
                   }}
                 >
-                  Leave
-                </button>
-              </div>
-              {!room.melded && <p className="hint">First meld must total at least 30, using only tiles from your rack.</p>}
-              <p className="hint">Drag tiles onto a set or the table. Drop a tile from your rack back onto the rack to return it.</p>
-              {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} /></div>}
-            </div>
-            <aside className="card">
-              <strong>This table</strong>
-              <p className="muted">Pot {room.pot} coins. Table guests play free.</p>
-              {room.seats.map((seat) => (
-                <div className="person" key={seat.playerId}>
-                  <img className="avatar sm" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                  <div className="grow">
-                    <strong>{seat.name}</strong>
-                    <div className="muted">{seat.melded ? "Melded" : "Not melded yet"}</div>
-                  </div>
+                  <div className="felt-edge" aria-hidden="true" />
+                  {board.length === 0 && (
+                    <div className="felt-empty" data-drop="felt">
+                      {myTurn ? "Drag tiles onto the felt to build a set" : "Waiting for the table…"}
+                    </div>
+                  )}
+                  {board.map((set, index) => (
+                    <div
+                      className={`set ${selected ? "hot" : ""} ${dropHint === `set-${index}` ? "over" : ""}`}
+                      data-drop="set"
+                      data-index={index}
+                      key={set.map((t) => t.id).join("-") || index}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (ignoreClick.current) return;
+                        if (selected) placeOnSet(index);
+                      }}
+                    >
+                      {set.map((tile) => (
+                        <TileView
+                          key={tile.id}
+                          tile={tile}
+                          selected={selected === tile.id}
+                          dragging={drag?.id === tile.id}
+                          dropKind="board"
+                          setIndex={index}
+                          onPointerDown={onTilePointerDown}
+                        />
+                      ))}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </aside>
-          </div>
+
+                <div className="rack-dock">
+                  <div className="rack-wrap" data-drop="rack">
+                    <div className={`rack ${dropHint === "rack" ? "over" : ""}`} data-drop="rack">
+                      {hand.map((tile) => (
+                        <TileView
+                          key={tile.id}
+                          tile={tile}
+                          selected={selected === tile.id}
+                          dragging={drag?.id === tile.id}
+                          dropKind="rack"
+                          onPointerDown={onTilePointerDown}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="board-toolbar">
+                    <button className="tool-btn" onClick={() => sortHand("groups")} title="Same numbers together">
+                      <span className="sort-123" aria-hidden="true">123</span>
+                      Groups
+                    </button>
+                    <button className="tool-btn" onClick={() => sortHand("runs")} title="Same colors together">
+                      <span className="sort-swatches" aria-hidden="true">
+                        <i className="sw red" />
+                        <i className="sw blue" />
+                        <i className="sw amber" />
+                        <i className="sw ink" />
+                      </span>
+                      Runs
+                    </button>
+                    <button className="tool-btn" onClick={resetTurn} title="Undo">Undo</button>
+                    <button className="tool-btn" onClick={() => call({ type: "draw" })} disabled={!myTurn}>Draw</button>
+                    <button className="tool-btn primary" onClick={commit} disabled={!myTurn}>Play</button>
+                    <button className="tool-btn" onClick={() => { setChatOpen(true); setMenuOpen(false); }}>Emotes</button>
+                    <button className="tool-btn" onClick={() => { setMenuOpen(true); setChatOpen(false); }}>Menu</button>
+                  </div>
+                  {!room.melded && myTurn && <p className="hint compact">Open with 30+ from your rack only.</p>}
+                </div>
+              </>
+            );
+          })()}
+
+          {chatOpen && (
+            <div className="drawer" onClick={() => setChatOpen(false)}>
+              <div className="drawer-panel" ref={chatRef} onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>Emotes & chat</strong>
+                  <button className="btn small" onClick={() => setChatOpen(false)}>Close</button>
+                </div>
+                <ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => { call({ type: "chat", kind, body }); tone("chat", soundOn); }} />
+              </div>
+            </div>
+          )}
+
+          {menuOpen && (
+            <div className="drawer" onClick={() => setMenuOpen(false)}>
+              <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>{room.name}</strong>
+                  <button className="btn small" onClick={() => setMenuOpen(false)}>Close</button>
+                </div>
+                <p className="muted">Code {room.code} · Pot {room.pot} coins</p>
+                <div className="menu-list">
+                  {room.seats.map((seat) => (
+                    <div className="person" key={seat.playerId}>
+                      <img className="avatar sm" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
+                      <div className="grow">
+                        <strong>{seat.playerId === snap.me.id ? "You" : seat.name}</strong>
+                        <div className="muted">{seat.melded ? "Melded" : "Not melded yet"} · {seat.playerId === snap.me.id ? hand.length : seat.tileCount} tiles</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="actions stack">
+                  <button className="btn" onClick={() => call({ type: "profile", soundOn: !snap.me.soundOn })}>
+                    Sounds {snap.me.soundOn ? "on" : "off"}
+                  </button>
+                  <button className="btn" onClick={() => enterApp()}>Fullscreen</button>
+                  <button className="btn" onClick={() => { setMenuOpen(false); setRulesOpen(true); }}>Rules</button>
+                  <button className="btn" onClick={placeNewSet} disabled={!selected}>New set from selection</button>
+                  <button className="btn" onClick={returnSelected} disabled={!selected}>Return selection</button>
+                  <button
+                    className="btn coral"
+                    onClick={() => {
+                      if (room.status === "playing" && !window.confirm("Leave this game? Your entry stays in the pot.")) return;
+                      setMenuOpen(false);
+                      call({ type: "leaveRoom" });
+                    }}
+                  >
+                    Leave table
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </main>
       )}
 
