@@ -193,12 +193,34 @@ export function GameApp() {
   const boardRef = useRef<Tile[][] | null>(null);
   const handRef = useRef<Tile[] | null>(null);
   const turnHandRef = useRef<string[]>([]);
+  const rackOrderRef = useRef<string[]>([]);
   const ignoreClick = useRef(false);
   boardRef.current = draftBoard;
   handRef.current = draftHand;
   const [now, setNow] = useState(Date.now());
   const lastVersion = useRef("");
+  const lastTurnRef = useRef("");
   const soundOn = snap?.me.soundOn ?? true;
+
+  function rememberRackOrder(tiles: Tile[]) {
+    rackOrderRef.current = tiles.map((tile) => tile.id);
+  }
+
+  function orderedHand(serverHand: Tile[]) {
+    if (!rackOrderRef.current.length) return [...serverHand];
+    const byId = new Map(serverHand.map((tile) => [tile.id, tile]));
+    const next: Tile[] = [];
+    for (const id of rackOrderRef.current) {
+      const tile = byId.get(id);
+      if (!tile) continue;
+      next.push(tile);
+      byId.delete(id);
+    }
+    for (const tile of serverHand) {
+      if (byId.has(tile.id)) next.push(tile);
+    }
+    return next;
+  }
 
   async function call(body?: Record<string, unknown>) {
     const res = await fetch("/api/game", {
@@ -340,23 +362,39 @@ export function GameApp() {
       setDraftBoard(null);
       setDraftHand(null);
       lastVersion.current = "";
+      rackOrderRef.current = [];
       return;
     }
-    const key = `${room.id}:${room.turnPlayerId}:${room.hand.map((t) => t.id).join(",")}:${room.board.flat().map((t) => t.id).join(",")}`;
-    if (key !== lastVersion.current) {
-      lastVersion.current = key;
-      setDraftBoard(room.board.map((set) => [...set]));
+    const handSet = [...room.hand.map((t) => t.id)].sort().join(",");
+    const boardKey = room.board.map((set) => set.map((t) => t.id).join("-")).join("|");
+    const key = `${room.id}:${room.turnPlayerId}:${handSet}:${boardKey}`;
+    if (key === lastVersion.current) return;
+    const freshDeal = room.lastEvent === "deal" || !lastVersion.current.startsWith(`${room.id}:`);
+    const turnChanged = lastTurnRef.current !== room.turnPlayerId;
+    lastVersion.current = key;
+    lastTurnRef.current = room.turnPlayerId ?? "";
+    setDraftBoard(room.board.map((set) => [...set]));
+    if (freshDeal) {
+      rememberRackOrder(room.hand);
       setDraftHand([...room.hand]);
+      turnHandRef.current = room.hand.map((t) => t.id);
       setSelected(null);
-      if (room.lastEvent === "deal") tone("start", soundOn);
-      if (room.lastEvent === "play") tone("place", soundOn);
-      if (room.lastEvent === "draw") tone("draw", soundOn);
+    } else {
+      const nextHand = orderedHand(room.hand);
+      rememberRackOrder(nextHand);
+      setDraftHand(nextHand);
+      if (turnChanged && room.turnPlayerId === snap?.me.id) {
+        turnHandRef.current = room.hand.map((t) => t.id);
+        setSelected(null);
+      }
     }
-  }, [room, soundOn]);
+    if (room.lastEvent === "deal") tone("start", soundOn);
+    if (room.lastEvent === "play") tone("place", soundOn);
+    if (room.lastEvent === "draw") tone("draw", soundOn);
+  }, [room, soundOn, snap?.me.id]);
 
   const board = draftBoard ?? room?.board ?? [];
   const hand = draftHand ?? room?.hand ?? [];
-  turnHandRef.current = room?.hand.map((tile) => tile.id) ?? [];
 
   const bubbles = useMemo(() => {
     const map = new Map<string, { body: string; kind: string; at: number }>();
@@ -429,6 +467,7 @@ export function GameApp() {
       const before = anchorId ? x < hit.getBoundingClientRect().left + hit.getBoundingClientRect().width / 2 : false;
       const nextHand = insertBeside(handNow, tile, anchorId === tileId ? null : anchorId, before);
       const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
+      rememberRackOrder(nextHand);
       setDraftHand(nextHand);
       setDraftBoard(nextBoard);
       tone("place", soundOn);
@@ -454,8 +493,10 @@ export function GameApp() {
         return [...set, tile];
       });
       if (!placed) nextBoard.push([tile]);
+      const nextHand = handNow.filter((item) => item.id !== tileId);
+      rememberRackOrder(nextHand);
       setDraftBoard(nextBoard.filter((set) => set.length > 0));
-      setDraftHand(handNow.filter((item) => item.id !== tileId));
+      setDraftHand(nextHand);
       tone("place", soundOn);
       return;
     }
@@ -463,8 +504,10 @@ export function GameApp() {
     if (kind === "felt") {
       const nextBoard = boardNow.map((set) => set.filter((item) => item.id !== tileId)).filter((set) => set.length > 0);
       nextBoard.push([tile]);
+      const nextHand = handNow.filter((item) => item.id !== tileId);
+      rememberRackOrder(nextHand);
       setDraftBoard(nextBoard);
-      setDraftHand(handNow.filter((item) => item.id !== tileId));
+      setDraftHand(nextHand);
       tone("place", soundOn);
     }
   }
@@ -527,9 +570,10 @@ export function GameApp() {
     if (!tile) return;
     const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id));
     nextBoard[index] = [...nextBoard[index], tile];
+    const nextHand = fromHand ? draftHand.filter((t) => t.id !== tile.id) : draftHand;
+    rememberRackOrder(nextHand);
     setDraftBoard(nextBoard.filter((set) => set.length > 0));
-    setDraftHand(draftHand.filter((t) => t.id !== tile.id).concat(fromBoard && !fromHand ? [] : []));
-    if (fromHand) setDraftHand(draftHand.filter((t) => t.id !== tile.id));
+    setDraftHand(nextHand);
     setSelected(null);
     tone("place", soundOn);
   }
@@ -540,8 +584,10 @@ export function GameApp() {
     if (!tile) return;
     const nextBoard = draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0);
     nextBoard.push([tile]);
+    const nextHand = draftHand.some((t) => t.id === tile.id) ? draftHand.filter((t) => t.id !== tile.id) : draftHand;
+    rememberRackOrder(nextHand);
     setDraftBoard(nextBoard);
-    if (draftHand.some((t) => t.id === tile.id)) setDraftHand(draftHand.filter((t) => t.id !== tile.id));
+    setDraftHand(nextHand);
     setSelected(null);
     tone("place", soundOn);
   }
@@ -554,29 +600,34 @@ export function GameApp() {
       setToast("Table tiles stay on the table. Move them into another set.");
       return;
     }
+    const nextHand = draftHand.some((t) => t.id === tile.id) ? draftHand : [...draftHand, tile];
+    rememberRackOrder(nextHand);
     setDraftBoard(draftBoard.map((set) => set.filter((t) => t.id !== tile.id)).filter((set) => set.length > 0));
-    if (!draftHand.some((t) => t.id === tile.id)) setDraftHand([...draftHand, tile]);
+    setDraftHand(nextHand);
     setSelected(null);
   }
 
   function resetTurn() {
     if (!room) return;
     setDraftBoard(room.board.map((set) => [...set]));
-    setDraftHand([...room.hand]);
+    const nextHand = orderedHand(room.hand);
+    rememberRackOrder(nextHand);
+    setDraftHand(nextHand);
     setSelected(null);
   }
 
-  function sortHand(mode: "groups" | "runs") {
+  function sortHand(mode: "numbers" | "colors") {
     if (!draftHand) return;
     const order = { red: 0, blue: 1, amber: 2, ink: 3 };
-    // Groups = same numbers together. Runs = same colors together.
-    // (The old Colors/Numbers labels were reversed for how players use the rack.)
+    // Numbers (123) = same colors in sequence for runs.
+    // Colors = same numbers together for groups.
     const next = [...draftHand].sort((a, b) => {
       if (a.joker) return 1;
       if (b.joker) return -1;
-      if (mode === "groups") return a.value - b.value || order[a.color] - order[b.color];
-      return order[a.color] - order[b.color] || a.value - b.value;
+      if (mode === "numbers") return order[a.color] - order[b.color] || a.value - b.value;
+      return a.value - b.value || order[a.color] - order[b.color];
     });
+    rememberRackOrder(next);
     setDraftHand(next);
     tone("tap", soundOn);
   }
@@ -693,25 +744,26 @@ export function GameApp() {
       )}
 
       {waiting && room && (
-        <main className="screen">
-          <div className="hero-card">
-            <div className="muted">Waiting room · {room.code}</div>
-            <h1>{room.name}</h1>
+        <main className="screen wait-fit">
+          <div className="wait-bar">
+            <div>
+              <div className="muted">Waiting · {room.code}</div>
+              <strong className="wait-title">{room.name}</strong>
+            </div>
             <div className="chips">
-              <span className="chip">{room.seats.length}/{room.maxPlayers} players</span>
-              <span className="chip">{room.coinCost} coins to enter</span>
+              <span className="chip">{room.seats.length}/{room.maxPlayers}</span>
+              <span className="chip">{room.coinCost} coins</span>
             </div>
           </div>
-          <div className="section-title"><h2>Seats</h2></div>
-          <div className="seats">
+          <div className="seats seats-row">
             {Array.from({ length: room.maxPlayers }).map((_, i) => {
               const seat = room.seats.find((s) => s.seat === i);
-              if (!seat) return <div className="seat empty" key={i}>Open seat</div>;
+              if (!seat) return <div className="seat empty" key={i}>Open</div>;
               const bubble = bubbles.get(seat.playerId);
               return (
-                <div className="seat" key={seat.playerId} style={{ position: "relative" }}>
+                <div className="seat" key={seat.playerId}>
                   <img className="avatar" src={portrait(seat.avatarPreset, seat.avatarImage)} alt="" />
-                  <div>
+                  <div className="seat-copy">
                     <strong>{seat.name}</strong>
                     <div className="muted">{seat.playerId === room.hostId ? "Host" : "Ready"}</div>
                   </div>
@@ -720,30 +772,48 @@ export function GameApp() {
               );
             })}
           </div>
-          <div className="actions">
+          <div className="wait-actions">
             {room.hostId === snap.me.id && (
               <>
-                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>Start game</button>
-                <button className="btn" onClick={() => call({ type: "addBot" })}>Seat a table guest</button>
+                <button className="btn primary" onClick={() => call({ type: "startRoom" })} disabled={room.seats.length < 2}>Start</button>
+                <button className="btn" onClick={() => call({ type: "addBot" })}>Add guest</button>
               </>
             )}
             <button className="btn" onClick={() => setChatOpen((v) => !v)}>Chat</button>
+            {room.hostId === snap.me.id && snap.social.friends.length > 0 && (
+              <button className="btn" onClick={() => setMenuOpen(true)}>Invite</button>
+            )}
             <button className="btn coral" onClick={() => call({ type: "leaveRoom" })}>Leave</button>
           </div>
-          {chatOpen && <div ref={chatRef}><ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} /></div>}
-          {room.hostId === snap.me.id && snap.social.friends.length > 0 && (
-            <>
-              <div className="section-title"><h2>Invite friends</h2></div>
-              {snap.social.friends.map((friend) => (
-                <div className="person" key={friend.id}>
-                  <img className="avatar sm" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
-                  <div className="grow"><strong>{friend.displayName}</strong></div>
-                  <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>Invite</button>
+          <p className="hint compact">Guests fill empty seats after a short wait. Coins are taken when the game starts.</p>
+          {chatOpen && (
+            <div className="drawer" onClick={() => setChatOpen(false)}>
+              <div className="drawer-panel" ref={chatRef} onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>Chat</strong>
+                  <button className="btn small" onClick={() => setChatOpen(false)}>Close</button>
                 </div>
-              ))}
-            </>
+                <ChatPanel customChat={customChat} setCustomChat={setCustomChat} onSend={(kind, body) => call({ type: "chat", kind, body })} />
+              </div>
+            </div>
           )}
-          <p className="hint">Share code {room.code}. The table starts on its own when every seat is filled. If seats stay open, table guests sit down after a short wait. Coins are collected when the game begins.</p>
+          {menuOpen && room.hostId === snap.me.id && (
+            <div className="drawer" onClick={() => setMenuOpen(false)}>
+              <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+                <div className="drawer-head">
+                  <strong>Invite friends</strong>
+                  <button className="btn small" onClick={() => setMenuOpen(false)}>Close</button>
+                </div>
+                {snap.social.friends.map((friend) => (
+                  <div className="person" key={friend.id}>
+                    <img className="avatar sm" src={portrait(friend.avatarPreset, friend.avatarImage)} alt="" />
+                    <div className="grow"><strong>{friend.displayName}</strong></div>
+                    <button className="btn small" onClick={() => call({ type: "invite", playerId: friend.id })}>Invite</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </main>
       )}
 
@@ -849,18 +919,16 @@ export function GameApp() {
                     </div>
                   </div>
                   <div className="board-toolbar">
-                    <button className="tool-btn" onClick={() => sortHand("groups")} title="Same numbers together">
+                    <button className="tool-btn" onClick={() => sortHand("numbers")} title="Sort by color for runs">
                       <span className="sort-123" aria-hidden="true">123</span>
-                      Groups
                     </button>
-                    <button className="tool-btn" onClick={() => sortHand("runs")} title="Same colors together">
+                    <button className="tool-btn" onClick={() => sortHand("colors")} title="Sort by number for groups">
                       <span className="sort-swatches" aria-hidden="true">
                         <i className="sw red" />
                         <i className="sw blue" />
                         <i className="sw amber" />
                         <i className="sw ink" />
                       </span>
-                      Runs
                     </button>
                     <button className="tool-btn" onClick={resetTurn} title="Undo">Undo</button>
                     <button className="tool-btn" onClick={() => call({ type: "draw" })} disabled={!myTurn}>Draw</button>
@@ -868,7 +936,6 @@ export function GameApp() {
                     <button className="tool-btn" onClick={() => { setChatOpen(true); setMenuOpen(false); }}>Emotes</button>
                     <button className="tool-btn" onClick={() => { setMenuOpen(true); setChatOpen(false); }}>Menu</button>
                   </div>
-                  {!room.melded && myTurn && <p className="hint compact">Open with 30+ from your rack only.</p>}
                 </div>
               </>
             );

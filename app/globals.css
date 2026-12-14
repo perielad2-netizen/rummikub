@@ -108,7 +108,12 @@ img { max-width: 100%; display: block; }
 }
 .iconbtn svg { width: 20px; height: 20px; }
 
-.screen { padding: 8px 14px 96px; flex: 1; overflow: auto; overscroll-behavior: contain; }
+.screen { padding: 8px 14px 96px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.screen.wait-fit,
+.screen.board-fit {
+  padding: 6px 10px 8px;
+  overflow: hidden;
+}
 .hero {
   display: grid;
   gap: 12px;
@@ -358,8 +363,69 @@ html.keyboard-open .sheet .panel {
   padding: 10px;
   border-radius: 16px;
   background: rgba(255, 250, 241, 0.06);
+  position: relative;
 }
 .seat.empty { border: 1px dashed var(--line); color: rgba(246, 239, 226, 0.55); }
+.wait-fit {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 8px;
+  padding: 8px 12px 10px;
+}
+.wait-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background:
+    linear-gradient(180deg, rgba(10, 58, 46, 0.4), rgba(6, 32, 26, 0.55)),
+    url("/art/felt.jpg") center / cover;
+  border: 1px solid rgba(255, 250, 241, 0.1);
+}
+.wait-title {
+  display: block;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.seats-row {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-content: start;
+  min-height: 0;
+  overflow: auto;
+}
+.seats-row .seat {
+  flex-direction: column;
+  text-align: center;
+  gap: 4px;
+  padding: 8px 6px;
+  min-height: 0;
+}
+.seats-row .seat-copy {
+  min-width: 0;
+  width: 100%;
+}
+.seats-row .seat strong {
+  display: block;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seats-row .avatar { width: 36px; height: 36px; margin: 0 auto; }
+.wait-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wait-actions::-webkit-scrollbar { display: none; }
+.wait-actions .btn { white-space: nowrap; flex: 0 0 auto; padding: 8px 12px; }
 
 .app.playing {
   padding: 0;
@@ -374,8 +440,16 @@ html.keyboard-open .sheet .panel {
   height: 100%;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 6px;
-  padding: 6px 8px 8px;
+  gap: 4px;
+  padding: 4px 8px 6px;
+  overflow: hidden;
+}
+.app.playing .board-fit,
+.app:has(.wait-fit) {
+  min-height: 0;
+}
+.screen.wait-fit {
+  padding-bottom: 10px;
   overflow: hidden;
 }
 .board-top {
@@ -786,6 +860,11 @@ html.keyboard-open .sheet .panel {
   .topbar { padding: 4px 10px; }
   .brand img { width: 28px; height: 28px; border-radius: 9px; }
   .iconbtn { width: 34px; height: 34px; border-radius: 11px; }
+  .wait-fit { padding: 4px 8px 6px; gap: 6px; }
+  .wait-title { font-size: 16px; }
+  .wait-bar { padding: 6px 10px; }
+  .seats-row .avatar { width: 28px; height: 28px; }
+  .seats-row .seat { padding: 4px; }
   .board-fit { padding: 2px 6px 4px; gap: 3px; }
   .opponents { padding: 0 0 8px; gap: 4px; }
   .opp { min-width: 56px; padding: 2px 5px; border-radius: 12px; }
